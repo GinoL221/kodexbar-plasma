@@ -28,6 +28,7 @@ This project does not redistribute the external [CodexBar CLI](https://github.co
 
 - KDE Plasma 6
 - `kpackagetool6`
+- Qt 6 `QtQuick.LocalStorage` QML module (`qml6-module-qtquick-localstorage` on Debian/Ubuntu)
 - Upstream `codexbar` CLI
 
 ## Configuration-first setup
@@ -79,7 +80,7 @@ cd kodexbar-plasma
 ```
 
 The script automatically:
-1. Verifies system dependencies (`kpackagetool6`, `python3`, `codexbar`).
+1. Verifies system dependencies (`kpackagetool6`, `python3`, `QtQuick.LocalStorage`, `codexbar`).
 2. Installs the NaN Cloud adapter to `~/.local/bin/codexbar-nan` and guides API key configuration.
 3. Installs or updates the Plasma applet.
 4. Optionally restarts `plasmashell` to apply changes immediately.
