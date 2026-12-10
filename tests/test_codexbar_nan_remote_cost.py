@@ -211,7 +211,51 @@ class RemoteCostMergeTest(AdapterTestCase):
         self.assertEqual(merged["last30DaysTokens"], 1000)
         self.assertEqual([day["date"] for day in merged["daily"]], ["2026-11-02", "2026-11-04"])
 
+    def test_invalid_future_and_out_of_window_remote_days_are_ignored(self):
+        bad = {
+            "provider": "claude",
+            "daily": [
+                {"date": "2026-11-05", "totalCost": 9, "totalTokens": 9},
+                {"date": "2026-10-05", "totalCost": 9, "totalTokens": 9},
+                {"date": "2026-11-4", "totalCost": 9, "totalTokens": 9},
+                {"date": "2026-11-03", "totalCost": -1, "totalTokens": 9},
+                {"date": "2026-11-03", "totalCost": True, "totalTokens": 9},
+                {"date": "2026-11-03", "totalCost": 1, "totalTokens": "9"},
+            ],
+        }
+        self.write_snapshot("desktop.json", snapshot("desktop", {"claude": bad}))
+
+        merged = json.loads(self.run_cost("claude", [LOCAL_CLAUDE]).stdout)[0]
+
+        self.assertAlmostEqual(merged["last30DaysCostUSD"], 4.0)
+        self.assertEqual(merged["sessionTokens"], 1000)
+        self.assertEqual(merged["daily"], LOCAL_CLAUDE["daily"])
+
+    def test_unsupported_provider_ignores_snapshots(self):
+        entry = dict(LOCAL_CLAUDE, provider="grok")
+        self.write_snapshot("desktop.json", snapshot("desktop", {"grok": REMOTE_CLAUDE}))
+
+        result = self.run_cost("grok", [entry])
+
+        self.assertEqual(result.stdout.strip(), json.dumps([entry]))
+
+    def test_unexpected_local_values_fall_back_to_local_output(self):
+        local = dict(LOCAL_CLAUDE, daily=[{"date": "2026-11-04", "totalCost": None, "totalTokens": 5}])
+        self.write_snapshot("desktop.json", snapshot("desktop", {"claude": REMOTE_CLAUDE}))
+
+        result = self.run_cost("claude", [local])
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stderr, "")
+        self.assertEqual(result.stdout.strip(), json.dumps([local]))
+
+    def test_killing_the_wrapper_with_sigkill_also_stops_codexbar(self):
+        self.assert_child_stops_when_wrapper_gets(signal.SIGKILL, -signal.SIGKILL)
+
     def test_terminating_the_wrapper_while_merging_also_stops_codexbar(self):
+        self.assert_child_stops_when_wrapper_gets(signal.SIGTERM, 128 + signal.SIGTERM)
+
+    def assert_child_stops_when_wrapper_gets(self, signum, expected_returncode):
         self.write_snapshot("desktop.json", snapshot("desktop", {"claude": REMOTE_CLAUDE}))
         pid_file = Path(self.tmp.name) / "child.pid"
         real = Path(self.tmp.name) / "slow-codexbar"
@@ -234,8 +278,8 @@ class RemoteCostMergeTest(AdapterTestCase):
             time.sleep(0.05)
         child_pid = int(pid_file.read_text())
 
-        proc.send_signal(signal.SIGTERM)
-        self.assertEqual(proc.wait(timeout=10), 128 + signal.SIGTERM)
+        proc.send_signal(signum)
+        self.assertEqual(proc.wait(timeout=10), expected_returncode)
 
         deadline = time.monotonic() + 5
         while time.monotonic() < deadline:
@@ -246,7 +290,7 @@ class RemoteCostMergeTest(AdapterTestCase):
             time.sleep(0.05)
         else:
             os.kill(child_pid, signal.SIGKILL)
-            self.fail("codexbar child survived the wrapper's SIGTERM")
+            self.fail(f"codexbar child survived the wrapper's signal {signum}")
 
 
 if __name__ == "__main__":

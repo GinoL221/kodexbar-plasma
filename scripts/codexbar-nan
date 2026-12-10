@@ -950,6 +950,19 @@ def merge_remote_cost(local_entry, remotes, today):
     return merged
 
 
+PR_SET_PDEATHSIG = 1
+
+
+def die_with_parent():
+    """In the child: get SIGKILL when the wrapper dies, even by SIGKILL (Linux)."""
+    try:
+        import ctypes
+
+        ctypes.CDLL(None, use_errno=True).prctl(PR_SET_PDEATHSIG, signal.SIGKILL, 0, 0, 0)
+    except (OSError, AttributeError):
+        pass
+
+
 def run_captured_forwarding_signals(cmd, env=None):
     """Run cmd capturing stdout; forward termination signals so no child is orphaned.
 
@@ -957,7 +970,9 @@ def run_captured_forwarding_signals(cmd, env=None):
     kills codexbar itself. When it must capture output to merge, it forwards
     SIGTERM/SIGINT/SIGHUP to the child to keep that guarantee.
     """
-    proc = subprocess.Popen(cmd, env=env, stdout=subprocess.PIPE, text=True)
+    proc = subprocess.Popen(
+        cmd, env=env, stdout=subprocess.PIPE, text=True, preexec_fn=die_with_parent
+    )
 
     def forward(signum, _frame):
         try:
@@ -993,7 +1008,13 @@ def finish_cost_with_remote(provider, stdout, returncode, remotes):
         sys.stdout.write(stdout)
         return returncode
     today = utc_now().astimezone().date()
-    print(json.dumps([merge_remote_cost(entries[0], remotes, today)]))
+    try:
+        merged = merge_remote_cost(entries[0], remotes, today)
+    except (TypeError, ValueError, AttributeError):
+        # Unexpected local shape: never hide local cost because of the merge.
+        sys.stdout.write(stdout)
+        return returncode
+    print(json.dumps([merged]))
     return returncode
 
 

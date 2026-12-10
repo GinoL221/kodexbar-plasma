@@ -52,12 +52,13 @@ ssh-keygen -t ed25519 -N "" -f ~/.ssh/id_ed25519_kodexbar_cost -C "$(hostname) k
 Append the public key to the server user's `~/.ssh/authorized_keys` on **one line**, prefixed with the restriction:
 
 ```text
-restrict,from="100.64.0.0/10,fd7a:115c:a1e0::/48",command="rrsync -no-del /home/<user>/kodexbar-cost" ssh-ed25519 AAAA... <host> kodexbar-cost-sync
+restrict,from="100.64.0.0/10,fd7a:115c:a1e0::/48",command="rrsync -munge -no-del -no-lock /home/<user>/kodexbar-cost" ssh-ed25519 AAAA... <host> kodexbar-cost-sync
 ```
 
 - `restrict` disables shell, PTY and every kind of forwarding.
 - `from=` accepts the key only from Tailscale addresses. Adjust it if you use another private network.
-- `rrsync -no-del` confines the key to that one directory and forbids deletions.
+- `rrsync` confines the key to that one directory. `-munge` neutralizes symlinks, `-no-del` forbids deletions, and `-no-lock` lets two machines sync at the same time; by default rrsync allows one run at a time.
+- The confinement is only as good as the server's rsync. Keep its security updates applied (`rsync --version`, distribution security updates): recent rsync releases fixed directory-escape issues in restricted mode.
 
 Add an SSH alias to `~/.ssh/config`:
 
@@ -89,6 +90,8 @@ systemctl --user enable --now kodexbar-cost-sync.timer
 | `KODEXBAR_HOST` | Overrides the host name used for `<host>.json` (default: system host name). Must match `[A-Za-z0-9][A-Za-z0-9._-]{0,63}`. |
 | `KODEXBAR_REMOTE_COST=off` | Makes `codexbar-nan` ignore remote snapshots. |
 | `KODEXBAR_REMOTE_COST_DIR` | Overrides the cache directory `codexbar-nan` reads. |
+
+If the local `cost` output has an unexpected shape, `codexbar-nan` prints it unmerged rather than hiding the Cost section. While merging, `codexbar` runs as a child of `codexbar-nan` and is terminated with it, even on `SIGKILL` (Linux parent-death signal).
 
 `kodexbar-cost-sync` exits `0` on success, `2` when it is not configured (or the host name or `codexbar-nan` is invalid), and `1` when an rsync upload or download fails. On failure the existing cache is kept, so the last pulled figures stay in use.
 

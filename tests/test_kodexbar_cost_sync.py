@@ -164,11 +164,27 @@ class CostSyncTest(unittest.TestCase):
         self.configure()
         self.fake_codexbar({"claude": (json.dumps([CLAUDE_COST]), 0)})
 
-        result = self.run_sync({"KODEXBAR_HOST": "../evil"})
+        for host in ("../evil", "pc-a\n", "-rf", "a b"):
+            with self.subTest(host=host):
+                result = self.run_sync({"KODEXBAR_HOST": host})
 
-        self.assertEqual(result.returncode, 2)
-        self.assertIn("host name", result.stderr)
-        self.assertEqual(list(self.remote.iterdir()), [])
+                self.assertEqual(result.returncode, 2)
+                self.assertIn("host name", result.stderr)
+                self.assertEqual(list(self.remote.iterdir()), [])
+                self.assertFalse(self.calls.exists())
+
+    def test_pull_ignores_subdirectories_and_symlinks(self):
+        self.configure()
+        self.fake_codexbar({"claude": (json.dumps([CLAUDE_COST]), 0)})
+        (self.remote / "desktop.json").write_text("{}")
+        (self.remote / "sub").mkdir()
+        (self.remote / "sub" / "nested.json").write_text("{}")
+        (self.remote / "link.json").symlink_to("/etc/hostname")
+
+        result = self.run_sync()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(sorted(p.name for p in self.cache.iterdir()), ["desktop.json"])
 
 
 if __name__ == "__main__":

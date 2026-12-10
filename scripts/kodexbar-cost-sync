@@ -24,7 +24,7 @@ from datetime import datetime, timezone
 
 PROVIDERS = ("claude", "codex", "antigravity")
 SCHEMA = 1
-HOST_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+HOST_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 DAY_FIELDS = (
     "date",
     "totalCost",
@@ -140,7 +140,7 @@ def rsync(args):
 
 def main():
     host = os.environ.get("KODEXBAR_HOST") or socket.gethostname()
-    if not HOST_PATTERN.match(host):
+    if not HOST_PATTERN.fullmatch(host):
         return fail("invalid host name %r; set KODEXBAR_HOST to letters, digits, '.', '_' or '-'" % host, 2)
     target, config_path = load_target()
     if target is None:
