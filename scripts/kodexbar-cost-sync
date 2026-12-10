@@ -205,7 +205,9 @@ def main():
         with open(snapshot_path, "w", encoding="utf-8") as handle:
             json.dump(snapshot, handle)
         os.chmod(snapshot_path, 0o600)
-        error = rsync(["--times", "--perms", "--chmod=F600", snapshot_path, target])
+        # --ignore-times: a new snapshot can match the old one's size and mtime
+        # second, and rsync's quick check would then skip the upload.
+        error = rsync(["--times", "--ignore-times", "--perms", "--chmod=F600", snapshot_path, target])
         if error:
             return fail("rsync upload failed: %s" % error, 1)
     save_last_published(providers)

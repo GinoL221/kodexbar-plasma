@@ -16,7 +16,7 @@ Each machine publishes its `codexbar cost` snapshot to the HostGator VPS over SS
 - T2 [S2,S4] `scripts/kodexbar-cost-sync` publish/pull + systemd user units + install.sh + docs — route: inline — commit: 884484b (done; 5 tests; full suite 123 OK; validate-package OK)
 - T3 [S2] VPS directory, restricted authorized_keys line, per-machine key and timer enablement (user runs) — route: user — commit: n/a
 - T4 [S1-S4] Independent verification (Risk items 2, 3) and native review — route: gentle-ai-verify — commit: n/a (done; fixes 7934e6e; native review review-5bda590c4af101d2 approved)
-- T5 [S1,S4] Address native-review advisories (see L5) — route: worker — commit: the "fix(cost-sync): keep last good provider entries..." commit that edits this line (done; 134 tests OK; validate-package OK)
+- T5 [S1,S4] Address native-review advisories (see L5) — route: worker — commit: 25551eb + upload quick-check fix (next commit) (134 tests OK; validate-package OK)
 
 ## Log
 
