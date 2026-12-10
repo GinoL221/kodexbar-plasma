@@ -124,6 +124,14 @@ class InstallShPreflightTest(unittest.TestCase):
             self.assertEqual([call for call in calls if "enable" in call or "start" in call], [])
             self.assertIn("systemctl --user enable --now kodexbar-cost-sync.timer", proc.stdout)
 
+    def test_creates_local_bin_before_installing_cost_sync(self) -> None:
+        lines = INSTALL_SH.read_text(encoding="utf-8").splitlines()
+        install = next(i for i, line in enumerate(lines) if "install -m 755" in line and "kodexbar-cost-sync" in line)
+        self.assertTrue(
+            any('mkdir -p "$HOME/.local/bin"' in line for line in lines[install - 3 : install]),
+            "mkdir -p \"$HOME/.local/bin\" must directly precede the cost-sync install",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

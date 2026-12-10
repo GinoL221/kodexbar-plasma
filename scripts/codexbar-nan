@@ -10,6 +10,7 @@ so the plasmoid renders it like any other provider. See docs/nan-adapter.md.
 
 import glob
 import json
+import math
 import os
 import re
 import shutil
@@ -839,7 +840,7 @@ def remote_cost_enabled():
 
 
 def _is_amount(value):
-    return isinstance(value, (int, float)) and not isinstance(value, bool) and value >= 0
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) and value >= 0
 
 
 def load_remote_cost_snapshots(provider_id):
@@ -867,6 +868,8 @@ def load_remote_cost_snapshots(provider_id):
         host = payload.get("host")
         providers = payload.get("providers")
         if not isinstance(host, str) or not host or host == own_host or not isinstance(providers, dict):
+            continue
+        if name != host + ".json":
             continue
         entry = providers.get(provider_id)
         if not isinstance(entry, dict) or not isinstance(entry.get("daily"), list):
@@ -924,7 +927,7 @@ def merge_remote_cost(local_entry, remotes, today):
             date = day.get("date")
             if (
                 not isinstance(date, str)
-                or not re.match(r"^\d{4}-\d{2}-\d{2}$", date)
+                or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", date)
                 or not (window_start <= date <= today_str)
                 or not _is_amount(day.get("totalCost"))
                 or not _is_amount(day.get("totalTokens"))
@@ -1009,12 +1012,12 @@ def finish_cost_with_remote(provider, stdout, returncode, remotes):
         return returncode
     today = utc_now().astimezone().date()
     try:
-        merged = merge_remote_cost(entries[0], remotes, today)
+        output = json.dumps([merge_remote_cost(entries[0], remotes, today)], allow_nan=False)
     except (TypeError, ValueError, AttributeError):
         # Unexpected local shape: never hide local cost because of the merge.
         sys.stdout.write(stdout)
         return returncode
-    print(json.dumps([merged]))
+    print(output)
     return returncode
 
 

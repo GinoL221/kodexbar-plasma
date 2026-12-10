@@ -183,6 +183,52 @@ class RemoteCostMergeTest(AdapterTestCase):
         self.assertAlmostEqual(merged["last30DaysCostUSD"], 5.5)
         self.assertEqual([src["host"] for src in merged["remoteCostSources"]], ["desktop"])
 
+    def test_non_finite_remote_numbers_are_rejected_and_output_is_standard_json(self):
+        for literal in ("Infinity", "NaN", "-Infinity"):
+            with self.subTest(literal=literal):
+                bad = json.dumps(snapshot("evil", {"claude": REMOTE_CLAUDE})).replace(
+                    '"totalCost": 0.5', '"totalCost": ' + literal
+                )
+                self.assertIn(literal, bad)
+                self.write_snapshot("evil.json", bad)
+                self.write_snapshot("desktop.json", snapshot("desktop", {"claude": REMOTE_CLAUDE}))
+
+                result = self.run_cost("claude", [LOCAL_CLAUDE])
+
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stderr, "")
+                for token in ("Infinity", "NaN"):
+                    self.assertNotIn(token, result.stdout)
+                merged = json.loads(result.stdout)[0]
+                self.assertAlmostEqual(merged["last30DaysCostUSD"], 4.0 + 1.5 + 1.0)
+                self.assertEqual(merged["last30DaysTokens"], 3000 + 1000 + 600)
+
+    def test_remote_dates_with_trailing_newline_are_rejected(self):
+        remote = {"provider": "claude", "daily": [
+            {"date": "2026-11-03\n", "totalCost": 9.0, "totalTokens": 9000, "modelBreakdowns": []},
+        ]}
+        self.write_snapshot("desktop.json", snapshot("desktop", {"claude": remote}))
+
+        result = self.run_cost("claude", [LOCAL_CLAUDE])
+
+        merged = json.loads(result.stdout)[0]
+        self.assertEqual([day["date"] for day in merged["daily"]], ["2026-11-03", "2026-11-04"])
+        self.assertAlmostEqual(merged["last30DaysCostUSD"], 4.0)
+
+    def test_snapshot_file_name_must_match_payload_host(self):
+        self.write_snapshot("laptop.json", snapshot("desktop", {"claude": REMOTE_CLAUDE}))
+
+        result = self.run_cost("claude", [LOCAL_CLAUDE])
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip(), json.dumps([LOCAL_CLAUDE]))
+
+        self.write_snapshot("desktop.json", snapshot("desktop", {"claude": REMOTE_CLAUDE}))
+        result = self.run_cost("claude", [LOCAL_CLAUDE])
+        merged = json.loads(result.stdout)[0]
+        self.assertEqual([src["host"] for src in merged["remoteCostSources"]], ["desktop"])
+        self.assertAlmostEqual(merged["last30DaysCostUSD"], 5.5)
+
     def test_local_error_output_is_kept_unchanged(self):
         self.write_snapshot("desktop.json", snapshot("desktop", {"claude": REMOTE_CLAUDE}))
         error_entries = [{"provider": "claude", "error": {"message": "no logs"}}]

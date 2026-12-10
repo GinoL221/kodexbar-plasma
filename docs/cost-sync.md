@@ -28,7 +28,7 @@ codexbar-nan cost --provider X  ── sums local + remote daily entries ──�
 4. It uploads `<host>.json` and downloads every other `*.json` into `~/.cache/kodexbar/remote-cost/`.
 5. When the widget asks `codexbar-nan` for cost, the wrapper adds the other machines' daily entries inside the 30-day window to the local result: per-day totals, model breakdowns, today (`sessionCostUSD`, `sessionTokens`) and 30-day totals. The entry gains `remoteCostSources: [{host, generatedAt}]`. The widget's JSON contract is otherwise unchanged.
 
-Without snapshots in the cache, `cost` behaves exactly as before. A snapshot from the machine's own host name is ignored. Malformed snapshots are skipped. If the local `cost` call fails, its output is returned untouched.
+Without snapshots in the cache, `cost` behaves exactly as before. A snapshot from the machine's own host name is ignored. Malformed snapshots are skipped: a snapshot is accepted only when its file name equals `<payload host>.json`, dates are strict `YYYY-MM-DD`, and amounts must be finite non-negative numbers (`Infinity`/`NaN` are rejected). `codexbar-nan` never emits non-standard JSON. If the local `cost` call fails, its output is returned untouched.
 
 ## Setup
 
@@ -93,7 +93,9 @@ systemctl --user enable --now kodexbar-cost-sync.timer
 
 If the local `cost` output has an unexpected shape, `codexbar-nan` prints it unmerged rather than hiding the Cost section. While merging, `codexbar` runs as a child of `codexbar-nan` and is terminated with it, even on `SIGKILL` (Linux parent-death signal).
 
-`kodexbar-cost-sync` exits `0` on success, `2` when it is not configured (or the host name or `codexbar-nan` is invalid), and `1` when an rsync upload or download fails. On failure the existing cache is kept, so the last pulled figures stay in use.
+`kodexbar-cost-sync` exits `0` on success, `2` when it is not configured (or the host name or `codexbar-nan` is invalid), and `1` when an rsync upload or download fails, or when no provider cost could be collected and there is no previous entry (nothing is uploaded). On failure the existing cache is kept, so the last pulled figures stay in use.
+
+If a provider's local `cost` call fails, the entry from this machine's last successfully published snapshot (`~/.cache/kodexbar/cost-sync/last-published.json`, mode `600`) is republished instead of dropping the provider, so a transient failure does not erase this machine's spend on the other machines. Each such provider prints one stderr line `kodexbar-cost-sync: <provider>: local cost unavailable; ...` (reusing the previous entry, or noting there is none); the exit code stays `0` when the upload succeeds.
 
 ## Trust model
 

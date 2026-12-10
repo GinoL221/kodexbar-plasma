@@ -97,7 +97,11 @@ class CostSyncTest(unittest.TestCase):
         result = self.run_sync()
 
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stderr, "")
+        self.assertEqual(
+            result.stderr,
+            "kodexbar-cost-sync: codex: local cost unavailable; no previous entry to reuse\n"
+            "kodexbar-cost-sync: antigravity: local cost unavailable; no previous entry to reuse\n",
+        )
         published = json.loads((self.remote / "notebook.json").read_text())
         self.assertEqual(
             published,
@@ -136,6 +140,63 @@ class CostSyncTest(unittest.TestCase):
             ],
         )
         self.assertEqual(stat.S_IMODE((self.remote / "notebook.json").stat().st_mode), 0o600)
+
+    def test_failed_provider_republishes_previous_entry(self):
+        self.configure()
+        codex_cost = dict(CLAUDE_COST, provider="codex")
+        ok = json.dumps([CLAUDE_COST])
+        self.fake_codexbar(
+            {
+                "claude": (ok, 0),
+                "codex": (json.dumps([codex_cost]), 0),
+                "antigravity": ("[]", 1),
+            }
+        )
+        first = self.run_sync()
+        self.assertEqual(first.returncode, 0, first.stderr)
+        first_published = json.loads((self.remote / "notebook.json").read_text())
+        self.assertEqual(sorted(first_published["providers"]), ["claude", "codex"])
+
+        self.fake_codexbar(
+            {
+                "claude": (ok, 0),
+                "codex": ("not json", 1),
+                "antigravity": ("[]", 1),
+            }
+        )
+        second = self.run_sync({"KODEXBAR_NOW": "2026-11-04T13:00:00Z"})
+
+        self.assertEqual(second.returncode, 0, second.stderr)
+        self.assertEqual(
+            second.stderr,
+            "kodexbar-cost-sync: codex: local cost unavailable; republishing last published entry\n"
+            "kodexbar-cost-sync: antigravity: local cost unavailable; no previous entry to reuse\n",
+        )
+        published = json.loads((self.remote / "notebook.json").read_text())
+        self.assertEqual(published["generatedAt"], "2026-11-04T13:00:00Z")
+        self.assertEqual(published["providers"], first_published["providers"])
+        last = self.home / ".cache" / "kodexbar" / "cost-sync" / "last-published.json"
+        self.assertEqual(stat.S_IMODE(last.stat().st_mode), 0o600)
+        self.assertEqual(json.loads(last.read_text())["providers"], first_published["providers"])
+
+    def test_all_providers_failing_without_history_uploads_nothing(self):
+        self.configure()
+        self.fake_codexbar(dict.fromkeys(("claude", "codex", "antigravity"), ("[]", 1)))
+        (self.remote / "desktop.json").write_text("{}")
+        self.cache.mkdir(parents=True)
+        (self.cache / "desktop.json").write_text("previous")
+
+        result = self.run_sync()
+
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stdout, "")
+        self.assertIn("kodexbar-cost-sync: no provider cost could be collected", result.stderr)
+        for provider in ("claude", "codex", "antigravity"):
+            self.assertIn(f"kodexbar-cost-sync: {provider}: local cost unavailable", result.stderr)
+        self.assertEqual(sorted(p.name for p in self.remote.iterdir()), ["desktop.json"])
+        self.assertEqual(sorted(p.name for p in self.cache.iterdir()), ["desktop.json"])
+        self.assertEqual((self.cache / "desktop.json").read_text(), "previous")
+        self.assertFalse((self.home / ".cache" / "kodexbar" / "cost-sync").exists())
 
     def test_without_config_exits_2_with_hint_and_runs_nothing(self):
         self.fake_codexbar({})

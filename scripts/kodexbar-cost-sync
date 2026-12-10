@@ -120,6 +120,36 @@ def local_cost_entry(codexbar, provider):
     return {"provider": provider, "daily": daily}
 
 
+def last_published_path():
+    return os.path.join(home(), ".cache", "kodexbar", "cost-sync", "last-published.json")
+
+
+def load_last_published():
+    """Return provider -> entry from the last successfully published snapshot."""
+    try:
+        with open(last_published_path(), encoding="utf-8") as handle:
+            providers = json.load(handle).get("providers")
+    except (OSError, ValueError, AttributeError):
+        return {}
+    if not isinstance(providers, dict):
+        return {}
+    return {
+        name: entry
+        for name, entry in providers.items()
+        if name in PROVIDERS and isinstance(entry, dict) and isinstance(entry.get("daily"), list)
+    }
+
+
+def save_last_published(providers):
+    path = last_published_path()
+    os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+    handle, temp = tempfile.mkstemp(prefix=".last-published-", dir=os.path.dirname(path))
+    with os.fdopen(handle, "w", encoding="utf-8") as out:
+        json.dump({"schema": SCHEMA, "providers": providers}, out)
+    os.chmod(temp, 0o600)
+    os.replace(temp, path)
+
+
 def rsync(args):
     rsync_bin = os.environ.get("KODEXBAR_RSYNC") or "rsync"
     try:
@@ -149,11 +179,23 @@ def main():
     if codexbar is None:
         return fail("codexbar-nan not found; run install.sh or set KODEXBAR_CODEXBAR", 2)
 
+    previous = load_last_published()
     providers = {}
     for provider in PROVIDERS:
         entry = local_cost_entry(codexbar, provider)
         if entry is not None:
             providers[provider] = entry
+        elif provider in previous:
+            providers[provider] = previous[provider]
+            sys.stderr.write(
+                "kodexbar-cost-sync: %s: local cost unavailable; republishing last published entry\n" % provider
+            )
+        else:
+            sys.stderr.write(
+                "kodexbar-cost-sync: %s: local cost unavailable; no previous entry to reuse\n" % provider
+            )
+    if not providers:
+        return fail("no provider cost could be collected and there is no previous entry; nothing uploaded", 1)
     snapshot = {"schema": SCHEMA, "host": host, "generatedAt": now_iso(), "providers": providers}
 
     cache_dir = os.path.join(home(), ".cache", "kodexbar", "remote-cost")
@@ -166,6 +208,7 @@ def main():
         error = rsync(["--times", "--perms", "--chmod=F600", snapshot_path, target])
         if error:
             return fail("rsync upload failed: %s" % error, 1)
+    save_last_published(providers)
 
     with tempfile.TemporaryDirectory(prefix="kodexbar-cost-pull-", dir=cache_dir) as incoming:
         error = rsync(

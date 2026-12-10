@@ -147,6 +147,7 @@ fi
 
 # Sincronización opcional de costos entre equipos (docs/cost-sync.md)
 printf '\n   Instalando sincronización de costos entre equipos (opcional, no se activa sola)...\n'
+mkdir -p "$HOME/.local/bin"
 install -m 755 "$REPO_DIR/scripts/kodexbar-cost-sync" "$HOME/.local/bin/kodexbar-cost-sync"
 mkdir -p "$HOME/.config/systemd/user"
 install -m 644 "$REPO_DIR/deploy/cost-sync/kodexbar-cost-sync.service" "$HOME/.config/systemd/user/kodexbar-cost-sync.service"

@@ -15,7 +15,8 @@ Each machine publishes its `codexbar cost` snapshot to the HostGator VPS over SS
 - T1 [S1,S3,S4] `codexbar-nan` merges cached remote cost snapshots into `cost --provider X --format json` — route: inline — commit: 350a88c (done; 9 tests incl. SIGTERM forwarding)
 - T2 [S2,S4] `scripts/kodexbar-cost-sync` publish/pull + systemd user units + install.sh + docs — route: inline — commit: 884484b (done; 5 tests; full suite 123 OK; validate-package OK)
 - T3 [S2] VPS directory, restricted authorized_keys line, per-machine key and timer enablement (user runs) — route: user — commit: n/a
-- T4 [S1-S4] Independent verification (Risk items 2, 3) and native review — route: gentle-ai-verify — commit: n/a
+- T4 [S1-S4] Independent verification (Risk items 2, 3) and native review — route: gentle-ai-verify — commit: n/a (done; fixes 7934e6e; native review review-5bda590c4af101d2 approved)
+- T5 [S1,S4] Address native-review advisories (see L5) — route: worker — commit: the "fix(cost-sync): keep last good provider entries..." commit that edits this line (done; 134 tests OK; validate-package OK)
 
 ## Log
 
@@ -23,3 +24,10 @@ Each machine publishes its `codexbar cost` snapshot to the HostGator VPS over SS
 - L2 (evidence): provider quota windows are per account (already identical on both machines); only local cost logs differ per machine. No prior memory of the earlier conversation was found.
 - L3 (decision): `nan` cost is fetched from the NaN Cloud account usage API, identical on every machine; summing it would double-count, so it is excluded from merging.
 - L4 (evidence, verifier task mxho1owd-1-bn1e): S1-S4 met; 31/31 byte-identical differential checks vs cb38a68 without snapshots; restricted key tested against a scratch sshd. Findings fixed in 7934e6e: local-shape merge crash -> unmerged fallback; SIGKILL orphan -> PR_SET_PDEATHSIG; trailing-newline host -> fullmatch; docs add `rrsync -munge -no-lock` and the server rsync patch-level note. Accepted as-is: remote per-kind token counts (input/output/cache) are not added when the local day lacks that field; totals are unaffected. Unverified: confinement on the VPS's own rrsync version (checked during T3).
+- L5 (native review review-5bda590c4af101d2, approved, advisory only). Scope of T5:
+  - (a) R4/R3-001: a provider whose local cost call fails must not silently disappear from the published snapshot. Reuse that provider's entry from this machine's last successfully published snapshot (kept locally, e.g. `~/.cache/kodexbar/cost-sync/last-published.json`, mode 600). If no provider could be collected and there is no previous entry, do not upload; exit 1 with a `kodexbar-cost-sync:` stderr message. Any provider failure prints one stderr line naming it, without changing exit 0 when the upload succeeded.
+  - (b) R1-001: reject non-finite numbers (Infinity/NaN) in remote snapshots (`_is_amount` with `math.isfinite`), and never emit non-standard JSON.
+  - (c) R3-004: validate remote dates with `re.fullmatch`.
+  - (d) R3-002: accept a snapshot only when its file name equals `<payload host>.json`.
+  - (e) R3-007: `install.sh` runs `mkdir -p "$HOME/.local/bin"` before installing `kodexbar-cost-sync`.
+  - Not in scope: R3-003 (antigravity capture test), R3-005, R3-006.
