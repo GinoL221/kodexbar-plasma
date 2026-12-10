@@ -277,6 +277,39 @@ class RemoteCostMergeTest(AdapterTestCase):
         self.assertEqual(merged["sessionTokens"], 1000)
         self.assertEqual(merged["daily"], LOCAL_CLAUDE["daily"])
 
+    def test_remote_day_without_cost_still_adds_its_tokens(self):
+        unpriced = {
+            "provider": "claude",
+            "daily": [
+                {
+                    "date": "2026-11-02",
+                    "totalTokens": 700,
+                    "modelBreakdowns": [{"modelName": "unpriced-model", "totalTokens": 700}],
+                },
+                {"date": "2026-11-04", "totalTokens": 300},
+            ],
+        }
+        self.write_snapshot("desktop.json", snapshot("desktop", {"claude": unpriced}))
+
+        result = self.run_cost("claude", [LOCAL_CLAUDE])
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        merged = json.loads(result.stdout)[0]
+        self.assertAlmostEqual(merged["last30DaysCostUSD"], 4.0)
+        self.assertEqual(merged["last30DaysTokens"], 4000)
+        self.assertAlmostEqual(merged["sessionCostUSD"], 1.5)
+        self.assertEqual(merged["sessionTokens"], 1300)
+        self.assertEqual(
+            merged["daily"][0],
+            {
+                "date": "2026-11-02",
+                "totalTokens": 700,
+                "modelBreakdowns": [{"modelName": "unpriced-model", "cost": 0, "totalTokens": 700}],
+            },
+        )
+        self.assertAlmostEqual(merged["daily"][-1]["totalCost"], 1.5)
+        self.assertEqual(merged["daily"][-1]["totalTokens"], 1300)
+
     def test_unsupported_provider_ignores_snapshots(self):
         entry = dict(LOCAL_CLAUDE, provider="grok")
         self.write_snapshot("desktop.json", snapshot("desktop", {"grok": REMOTE_CLAUDE}))

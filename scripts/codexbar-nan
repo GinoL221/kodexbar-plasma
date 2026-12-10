@@ -879,8 +879,13 @@ def load_remote_cost_snapshots(provider_id):
     return found
 
 
-def _merge_day(target, day):
-    target["totalCost"] = target.get("totalCost", 0) + day["totalCost"]
+def _merge_day(target, day, day_cost):
+    # An unpriced day (no totalCost) adds tokens only; keep the key absent when
+    # neither side reports a cost.
+    if "totalCost" in day or "totalCost" in target:
+        # A non-numeric local value raises here on purpose: the caller then
+        # prints the local output unmerged.
+        target["totalCost"] = target.get("totalCost", 0) + day_cost
     target["totalTokens"] = target.get("totalTokens", 0) + day["totalTokens"]
     for key in ("inputTokens", "outputTokens", "cacheReadTokens", "cacheCreationTokens"):
         if _is_amount(day.get(key)) and _is_amount(target.get(key)):
@@ -929,16 +934,17 @@ def merge_remote_cost(local_entry, remotes, today):
                 not isinstance(date, str)
                 or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", date)
                 or not (window_start <= date <= today_str)
-                or not _is_amount(day.get("totalCost"))
+                or ("totalCost" in day and not _is_amount(day["totalCost"]))
                 or not _is_amount(day.get("totalTokens"))
             ):
                 continue
+            day_cost = day.get("totalCost", 0)
             target = days.setdefault(date, {"date": date})
-            _merge_day(target, day)
-            added_cost += day["totalCost"]
+            _merge_day(target, day, day_cost)
+            added_cost += day_cost
             added_tokens += day["totalTokens"]
             if date == today_str:
-                today_cost += day["totalCost"]
+                today_cost += day_cost
                 today_tokens += day["totalTokens"]
     for key, extra in (
         ("sessionCostUSD", today_cost),
