@@ -21,6 +21,9 @@ Item {
     property string storageDbName: ""
     property bool pathExecutableForTest: true
     property string discoveryOutputForTest: ""
+    // Test seam: replaces the shell discovery command so a harness is not
+    // affected by a CodexBar CLI installed on the machine running it.
+    property string discoveryCommandOverride: ""
     property string discoveredPathForTest: ""
     readonly property string effectiveCommandPath: _effectiveCommandPath
     property string _effectiveCommandPath: ""
@@ -150,19 +153,23 @@ Item {
         beginStage(preflightDataSource, "preflight", pathCheckCommand(), requestGeneration)
     }
 
+    function discoveryCommandLine() {
+        return discoveryCommandOverride.length > 0 ? discoveryCommandOverride : PathResolver.discoveryCommand()
+    }
+
     function startDiscovery(requestGeneration) {
         if (requestGeneration === undefined) {
             requestGeneration = beginGeneration()
         }
         if (testMode) {
-            beginStage(preflightDataSource, "discovery", PathResolver.discoveryCommand(), requestGeneration)
+            beginStage(preflightDataSource, "discovery", discoveryCommandLine(), requestGeneration)
             handleDiscovery(preflightDataSource, requestGeneration, activeSource, {
                 stdout: discoveryOutputForTest,
                 "exit code": discoveryOutputForTest.length > 0 ? 0 : 1
             })
             return
         }
-        beginStage(preflightDataSource, "discovery", PathResolver.discoveryCommand(), requestGeneration)
+        beginStage(preflightDataSource, "discovery", discoveryCommandLine(), requestGeneration)
     }
 
     function startCommandStage(requestGeneration) {
