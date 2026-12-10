@@ -27,6 +27,7 @@ codexbar / codexbar-nan CLI (stdout JSON)
 4. **Bounded cost prefetch & cross-instance cache sharing ([CostController.qml](../contents/ui/CostController.qml), [CostRequestPolicy.mjs](../contents/code/CostRequestPolicy.mjs)):**
    - When `committedGeneration` advances, `main.qml` prefetches cost only for supported providers (`claude`, `codex`, `antigravity`, `nan`) targeted by that widget instance (`CostRequestPolicy.prefetchTargets(pinnedProvider, visibleIds)`).
    - Before spawning `cost --provider <id> --format json --json-only`, `CostController` checks SQLite for a record younger than `sharedFreshnessMs` (90% of `refreshInterval`). Fresh records written by another widget instance are adopted in memory without rewriting `saved_at`.
+   - Cross-machine totals are added below this boundary: `codexbar-nan` sums cached snapshots from other machines (`~/.cache/kodexbar/remote-cost/`, published by `scripts/kodexbar-cost-sync`) into `claude`, `codex` and `antigravity` cost output. `CostModel.mjs` sees the same contract. See [cost-sync.md](cost-sync.md).
 5. **Filtering, cycling & notifications ([ProviderFilterPolicy.mjs](../contents/code/ProviderFilterPolicy.mjs), [ProviderCycle.mjs](../contents/code/ProviderCycle.mjs), [NotificationPolicy.mjs](../contents/code/NotificationPolicy.mjs)):**
    - `ProviderFilterPolicy.filterAndSortProviders` applies `excludedProviders` and `providerOrder`.
    - `ProviderCycle` resolves the compact panel target (`All` or a specific provider, honoring `pinnedProvider`).
