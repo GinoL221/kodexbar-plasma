@@ -27,6 +27,62 @@ if ! command -v python3 >/dev/null 2>&1; then
 fi
 printf '   ✓ python3 encontrado\n'
 
+has_qtquick_localstorage_in_dirs() {
+    old_ifs=$IFS
+    IFS=:
+    for qml_dir in $1; do
+        [ -n "$qml_dir" ] || continue
+        if [ -f "$qml_dir/QtQuick/LocalStorage/qmldir" ]; then
+            IFS=$old_ifs
+            return 0
+        fi
+    done
+    IFS=$old_ifs
+    return 1
+}
+
+check_qtquick_localstorage() {
+    if [ "${KODEXBAR_QT6_QML_DIRS+set}" = "set" ]; then
+        if has_qtquick_localstorage_in_dirs "$KODEXBAR_QT6_QML_DIRS"; then
+            return 0
+        fi
+        return 1
+    fi
+
+    if command -v qtpaths6 >/dev/null 2>&1; then
+        qt6_qml_dir=$(qtpaths6 --query QT_INSTALL_QML 2>/dev/null || true)
+        if [ -n "$qt6_qml_dir" ] && [ -f "$qt6_qml_dir/QtQuick/LocalStorage/qmldir" ]; then
+            return 0
+        fi
+    fi
+
+    for qml_dir in /usr/lib/qt6/qml /usr/lib64/qt6/qml /usr/lib/*/qt6/qml; do
+        if [ -f "$qml_dir/QtQuick/LocalStorage/qmldir" ]; then
+            return 0
+        fi
+    done
+
+    if [ -n "${QML_IMPORT_PATH:-}" ] && has_qtquick_localstorage_in_dirs "$QML_IMPORT_PATH"; then
+        return 0
+    fi
+
+    if [ -n "${QML2_IMPORT_PATH:-}" ] && has_qtquick_localstorage_in_dirs "$QML2_IMPORT_PATH"; then
+        return 0
+    fi
+
+    return 1
+}
+
+if ! check_qtquick_localstorage; then
+    printf '\033[1;31merror: falta el módulo QML QtQuick.LocalStorage (Qt 6).\033[0m\n' >&2
+    printf 'El widget lo necesita para su caché local SQLite. Instalalo según tu distribución:\n' >&2
+    printf '  - Debian/Ubuntu: sudo apt install qml6-module-qtquick-localstorage\n' >&2
+    printf '  - Fedora:        sudo dnf install qt6-qtdeclarative\n' >&2
+    printf '  - Arch/CachyOS:  sudo pacman -S qt6-declarative\n' >&2
+    exit 1
+fi
+printf '   ✓ QtQuick.LocalStorage (Qt 6) encontrado\n'
+
 # Comprobar si existe el binario oficial de codexbar
 CODEXBAR_BIN=""
 for candidate in "$HOME/.local/bin/codexbar" /usr/local/bin/codexbar /usr/bin/codexbar; do
@@ -88,6 +144,19 @@ else
         printf '   Recordatorio: Guardá tu API key de NaN Cloud en %s con chmod 600\n' "$NAN_KEY_FILE"
     fi
 fi
+
+# Sincronización opcional de costos entre equipos (docs/cost-sync.md)
+printf '\n   Instalando sincronización de costos entre equipos (opcional, no se activa sola)...\n'
+mkdir -p "$HOME/.local/bin"
+install -m 755 "$REPO_DIR/scripts/kodexbar-cost-sync" "$HOME/.local/bin/kodexbar-cost-sync"
+mkdir -p "$HOME/.config/systemd/user"
+install -m 644 "$REPO_DIR/deploy/cost-sync/kodexbar-cost-sync.service" "$HOME/.config/systemd/user/kodexbar-cost-sync.service"
+install -m 644 "$REPO_DIR/deploy/cost-sync/kodexbar-cost-sync.timer" "$HOME/.config/systemd/user/kodexbar-cost-sync.timer"
+if command -v systemctl >/dev/null 2>&1; then
+    systemctl --user daemon-reload >/dev/null 2>&1 || true
+fi
+printf '   ✓ kodexbar-cost-sync instalado. Para activarlo, configuralo según docs/cost-sync.md y ejecutá:\n'
+printf '     systemctl --user enable --now kodexbar-cost-sync.timer\n'
 
 # 4. Instalar o actualizar el applet en KDE Plasma
 printf '\n3. Instalando applet en KDE Plasma...\n'

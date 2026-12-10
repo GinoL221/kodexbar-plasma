@@ -16,7 +16,7 @@ KodexBar Plasma (`org.kde.plasma.kodexbar.plasma`) is a native KDE Plasma 6 pane
 2. **Native Plasma ergonomics first:** Every surface uses Plasma 6 and Kirigami primitives, `Kirigami.Theme` palettes, and `Kirigami.Units` spacing—never web-dashboard cards or macOS glass clones.
 3. **Flexible panel topology:** Users can run one unified widget cycling across all visible providers, or pin multiple independent widget instances (`pinnedProvider`) to specific providers with configurable panel labels (`iconOnly`, `iconAndPercent`, `iconNameAndPercent`).
 4. **Resilient local state:** Startup hydrates immediately from local SQLite (`SnapshotStorage.mjs`). Timeouts, CLI errors, or rate-limit responses preserve the last committed snapshot and apply exponential rate-limit backoff (`RateLimitPolicy.mjs`).
-5. **Isolated optional cost:** Local token-cost queries (`codex` and `claude`) run on an independent controller (`CostController.qml`), share cached results across widget instances within the refresh window, and fail closed without affecting usage state.
+5. **Isolated optional cost:** Local token-cost queries (`codex` and `claude`) run on an independent controller (`CostController.qml`), share cached results across widget instances within the refresh window, and fail closed without affecting usage state. Optionally, [cost sync](cost-sync.md) sums local cost from several machines inside `codexbar-nan`; the widget itself never syncs or uploads anything.
 
 ## Current Experience
 
