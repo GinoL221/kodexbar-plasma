@@ -234,6 +234,22 @@ class CostSyncTest(unittest.TestCase):
                 self.assertEqual(list(self.remote.iterdir()), [])
                 self.assertFalse(self.calls.exists())
 
+    def test_unwritable_history_still_pulls_and_warns(self):
+        self.configure()
+        self.fake_codexbar({"claude": (json.dumps([CLAUDE_COST]), 0)})
+        (self.remote / "desktop.json").write_text("{}")
+        blocker = self.home / ".cache" / "kodexbar" / "cost-sync"
+        blocker.parent.mkdir(parents=True)
+        blocker.write_text("not a directory")
+
+        result = self.run_sync()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+        self.assertIn("kodexbar-cost-sync: could not save last published snapshot", result.stderr)
+        self.assertTrue((self.remote / "notebook.json").is_file())
+        self.assertEqual(sorted(p.name for p in self.cache.iterdir()), ["desktop.json"])
+
     def test_pull_ignores_subdirectories_and_symlinks(self):
         self.configure()
         self.fake_codexbar({"claude": (json.dumps([CLAUDE_COST]), 0)})

@@ -16,7 +16,7 @@ Each machine publishes its `codexbar cost` snapshot to the HostGator VPS over SS
 - T2 [S2,S4] `scripts/kodexbar-cost-sync` publish/pull + systemd user units + install.sh + docs — route: inline — commit: 884484b (done; 5 tests; full suite 123 OK; validate-package OK)
 - T3 [S2] VPS directory, restricted authorized_keys line, per-machine key and timer enablement (user runs) — route: user — commit: n/a
 - T4 [S1-S4] Independent verification (Risk items 2, 3) and native review — route: gentle-ai-verify — commit: n/a (done; fixes 7934e6e; native review review-5bda590c4af101d2 approved)
-- T5 [S1,S4] Address native-review advisories (see L5) — route: worker — commit: 25551eb + upload quick-check fix (next commit) (134 tests OK; validate-package OK)
+- T5 [S1,S4] Address native-review advisories (see L5) — route: worker — commit: 25551eb, d50c293, next fix commit (done; 135 tests OK; validate-package OK; native review review-ef30996abd123c1d approved)
 
 ## Log
 
@@ -31,3 +31,4 @@ Each machine publishes its `codexbar cost` snapshot to the HostGator VPS over SS
   - (d) R3-002: accept a snapshot only when its file name equals `<payload host>.json`.
   - (e) R3-007: `install.sh` runs `mkdir -p "$HOME/.local/bin"` before installing `kodexbar-cost-sync`.
   - Not in scope: R3-003 (antigravity capture test), R3-005, R3-006.
+- L6 (native review review-ef30996abd123c1d, approved, advisory only): R4-001/R3-001 fixed (history save failure no longer aborts the pull; warns on stderr; temp file removed). Accepted as later work: R3-002 (non-finite breakdown values trigger the unmerged fallback; safe, untested), R3-003 (install mkdir test is source-order only).

@@ -144,10 +144,17 @@ def save_last_published(providers):
     path = last_published_path()
     os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
     handle, temp = tempfile.mkstemp(prefix=".last-published-", dir=os.path.dirname(path))
-    with os.fdopen(handle, "w", encoding="utf-8") as out:
-        json.dump({"schema": SCHEMA, "providers": providers}, out)
-    os.chmod(temp, 0o600)
-    os.replace(temp, path)
+    try:
+        with os.fdopen(handle, "w", encoding="utf-8") as out:
+            json.dump({"schema": SCHEMA, "providers": providers}, out)
+        os.chmod(temp, 0o600)
+        os.replace(temp, path)
+    except BaseException:
+        try:
+            os.unlink(temp)
+        except OSError:
+            pass
+        raise
 
 
 def rsync(args):
@@ -210,7 +217,11 @@ def main():
         error = rsync(["--times", "--ignore-times", "--perms", "--chmod=F600", snapshot_path, target])
         if error:
             return fail("rsync upload failed: %s" % error, 1)
-    save_last_published(providers)
+    try:
+        save_last_published(providers)
+    except OSError as error:
+        # The upload already succeeded; keep pulling the other machines.
+        sys.stderr.write("kodexbar-cost-sync: could not save last published snapshot: %s\n" % error)
 
     with tempfile.TemporaryDirectory(prefix="kodexbar-cost-pull-", dir=cache_dir) as incoming:
         error = rsync(
