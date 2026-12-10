@@ -29,6 +29,8 @@ Item {
         id: controller
         commandPath: root.fixturePath
         timeoutMs: 5000
+        // Hermetic: never discover a CodexBar CLI installed on the host.
+        discoveryCommandOverride: "exit 1"
         onPhaseChanged: {
             if (phase === "ready" && !root.readyObserved) {
                 root.assert(committedProviders.length === 1, "the fixture command must commit one provider")
