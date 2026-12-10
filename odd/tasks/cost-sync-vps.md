@@ -14,7 +14,7 @@ Each machine publishes its `codexbar cost` snapshot to the HostGator VPS over SS
 
 - T1 [S1,S3,S4] `codexbar-nan` merges cached remote cost snapshots into `cost --provider X --format json` — route: inline — commit: 350a88c (done; 9 tests incl. SIGTERM forwarding)
 - T2 [S2,S4] `scripts/kodexbar-cost-sync` publish/pull + systemd user units + install.sh + docs — route: inline — commit: 884484b (done; 5 tests; full suite 123 OK; validate-package OK)
-- T3 [S2] VPS directory, restricted authorized_keys line, per-machine key and timer enablement (user runs) — route: user — commit: n/a
+- T3 [S2] VPS directory, restricted authorized_keys line, per-machine key and timer enablement (user runs) — route: user — commit: n/a (VPS keys + both machines configured; notebook timer and PC reinstall of 471bde4 pending)
 - T4 [S1-S4] Independent verification (Risk items 2, 3) and native review — route: gentle-ai-verify — commit: n/a (done; fixes 7934e6e; native review review-5bda590c4af101d2 approved)
 - T5 [S1,S4] Address native-review advisories (see L5) — route: worker — commit: 25551eb, d50c293, next fix commit (done; 135 tests OK; validate-package OK; native review review-ef30996abd123c1d approved)
 
@@ -32,3 +32,4 @@ Each machine publishes its `codexbar cost` snapshot to the HostGator VPS over SS
   - (e) R3-007: `install.sh` runs `mkdir -p "$HOME/.local/bin"` before installing `kodexbar-cost-sync`.
   - Not in scope: R3-003 (antigravity capture test), R3-005, R3-006.
 - L6 (native review review-ef30996abd123c1d, approved, advisory only): R4-001/R3-001 fixed (history save failure no longer aborts the pull; warns on stderr; temp file removed). Accepted as later work: R3-002 (non-finite breakdown values trigger the unmerged fallback; safe, untested), R3-003 (install mkdir test is source-order only).
+- L7 (evidence, T3 live): VPS rsync 3.2.8, /usr/bin/rrsync; authorized_keys holds one restricted line per machine (goldendog-notebook, cachyos-xPC; a duplicate was removed). `ssh kodexbar-cost-sync uptime` is refused by rrsync on both machines. Both syncs exit 0 and each cache holds the other host's snapshot. Live 30-day totals on the notebook equal local + PC exactly: claude 121.28+436.26=557.54, codex 33.83+7.94=41.77, antigravity 205.45+304.77=510.22 USD. 471bde4 fixed a live finding: an unpriced remote day (antigravity gemini-4-argon-trial, no totalCost) used to be dropped, losing its tokens.
