@@ -1,0 +1,249 @@
+#!/usr/bin/env python3
+"""Publish this machine's local cost snapshot and pull the other machines' snapshots.
+
+Each machine runs this from a systemd user timer. It asks codexbar-nan for the
+local-only cost of every provider whose cost comes from per-machine logs,
+uploads `<host>.json` to a shared rsync target (normally a restricted SSH alias
+on the VPS) and downloads every other machine's snapshot into
+~/.cache/kodexbar/remote-cost, where codexbar-nan sums them into `cost` output.
+
+Configuration: ~/.config/kodexbar/cost-sync.json
+    {"target": "kodexbar-cost-sync:"}
+`target` is any rsync destination ending in `:` or `/`.
+"""
+
+import json
+import os
+import re
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+from datetime import datetime, timezone
+
+PROVIDERS = ("claude", "codex", "antigravity")
+SCHEMA = 1
+HOST_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
+DAY_FIELDS = (
+    "date",
+    "totalCost",
+    "totalTokens",
+    "inputTokens",
+    "outputTokens",
+    "cacheReadTokens",
+    "cacheCreationTokens",
+    "modelsUsed",
+)
+COST_TIMEOUT_SECONDS = 180
+RSYNC_TIMEOUT_SECONDS = 120
+
+
+def fail(message, code):
+    sys.stderr.write("kodexbar-cost-sync: %s\n" % message)
+    return code
+
+
+def home():
+    return os.path.expanduser("~")
+
+
+def now_iso():
+    override = os.environ.get("KODEXBAR_NOW")
+    if override:
+        return override
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def load_target():
+    path = os.path.join(home(), ".config", "kodexbar", "cost-sync.json")
+    try:
+        with open(path, encoding="utf-8") as handle:
+            config = json.load(handle)
+    except (OSError, ValueError):
+        return None, path
+    target = config.get("target") if isinstance(config, dict) else None
+    if not isinstance(target, str) or not target.endswith((":", "/")):
+        return None, path
+    return target, path
+
+
+def resolve_codexbar():
+    override = os.environ.get("KODEXBAR_CODEXBAR")
+    if override:
+        return override
+    candidate = os.path.join(home(), ".local", "bin", "codexbar-nan")
+    if os.access(candidate, os.X_OK):
+        return candidate
+    return shutil.which("codexbar-nan")
+
+
+def clean_day(day):
+    cleaned = {key: day[key] for key in DAY_FIELDS if key in day}
+    breakdowns = []
+    for item in day.get("modelBreakdowns") or []:
+        if isinstance(item, dict) and isinstance(item.get("modelName"), str):
+            breakdowns.append(
+                {key: item[key] for key in ("modelName", "cost", "totalTokens") if key in item}
+            )
+    cleaned["modelBreakdowns"] = breakdowns
+    return cleaned
+
+
+def local_cost_entry(codexbar, provider):
+    """Return a whitelisted local-only cost entry, or None when unavailable."""
+    env = dict(os.environ, KODEXBAR_REMOTE_COST="off")
+    try:
+        completed = subprocess.run(
+            [codexbar, "cost", "--provider", provider, "--format", "json", "--json-only"],
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+            timeout=COST_TIMEOUT_SECONDS,
+        )
+        entries = json.loads(completed.stdout)
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return None
+    if completed.returncode != 0 or not isinstance(entries, list) or len(entries) != 1:
+        return None
+    entry = entries[0]
+    if (
+        not isinstance(entry, dict)
+        or entry.get("provider") != provider
+        or entry.get("error") is not None
+        or not isinstance(entry.get("daily"), list)
+    ):
+        return None
+    daily = [clean_day(day) for day in entry["daily"] if isinstance(day, dict)]
+    return {"provider": provider, "daily": daily}
+
+
+def last_published_path():
+    return os.path.join(home(), ".cache", "kodexbar", "cost-sync", "last-published.json")
+
+
+def load_last_published():
+    """Return provider -> entry from the last successfully published snapshot."""
+    try:
+        with open(last_published_path(), encoding="utf-8") as handle:
+            providers = json.load(handle).get("providers")
+    except (OSError, ValueError, AttributeError):
+        return {}
+    if not isinstance(providers, dict):
+        return {}
+    return {
+        name: entry
+        for name, entry in providers.items()
+        if name in PROVIDERS and isinstance(entry, dict) and isinstance(entry.get("daily"), list)
+    }
+
+
+def save_last_published(providers):
+    path = last_published_path()
+    os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+    handle, temp = tempfile.mkstemp(prefix=".last-published-", dir=os.path.dirname(path))
+    try:
+        with os.fdopen(handle, "w", encoding="utf-8") as out:
+            json.dump({"schema": SCHEMA, "providers": providers}, out)
+        os.chmod(temp, 0o600)
+        os.replace(temp, path)
+    except BaseException:
+        try:
+            os.unlink(temp)
+        except OSError:
+            pass
+        raise
+
+
+def rsync(args):
+    rsync_bin = os.environ.get("KODEXBAR_RSYNC") or "rsync"
+    try:
+        completed = subprocess.run(
+            [rsync_bin] + args,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            text=True,
+            timeout=RSYNC_TIMEOUT_SECONDS,
+        )
+    except (OSError, subprocess.TimeoutExpired) as error:
+        return str(error)
+    if completed.returncode != 0:
+        return (completed.stderr.strip().splitlines() or ["exit %d" % completed.returncode])[-1]
+    return None
+
+
+def main():
+    host = os.environ.get("KODEXBAR_HOST") or socket.gethostname()
+    if not HOST_PATTERN.fullmatch(host):
+        return fail("invalid host name %r; set KODEXBAR_HOST to letters, digits, '.', '_' or '-'" % host, 2)
+    target, config_path = load_target()
+    if target is None:
+        return fail('not configured: write {"target": "<ssh-alias>:"} to %s' % config_path, 2)
+    codexbar = resolve_codexbar()
+    if codexbar is None:
+        return fail("codexbar-nan not found; run install.sh or set KODEXBAR_CODEXBAR", 2)
+
+    previous = load_last_published()
+    providers = {}
+    for provider in PROVIDERS:
+        entry = local_cost_entry(codexbar, provider)
+        if entry is not None:
+            providers[provider] = entry
+        elif provider in previous:
+            providers[provider] = previous[provider]
+            sys.stderr.write(
+                "kodexbar-cost-sync: %s: local cost unavailable; republishing last published entry\n" % provider
+            )
+        else:
+            sys.stderr.write(
+                "kodexbar-cost-sync: %s: local cost unavailable; no previous entry to reuse\n" % provider
+            )
+    if not providers:
+        return fail("no provider cost could be collected and there is no previous entry; nothing uploaded", 1)
+    snapshot = {"schema": SCHEMA, "host": host, "generatedAt": now_iso(), "providers": providers}
+
+    cache_dir = os.path.join(home(), ".cache", "kodexbar", "remote-cost")
+    os.makedirs(cache_dir, mode=0o700, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="kodexbar-cost-sync-") as outbox:
+        snapshot_path = os.path.join(outbox, host + ".json")
+        with open(snapshot_path, "w", encoding="utf-8") as handle:
+            json.dump(snapshot, handle)
+        os.chmod(snapshot_path, 0o600)
+        # --ignore-times: a new snapshot can match the old one's size and mtime
+        # second, and rsync's quick check would then skip the upload.
+        error = rsync(["--times", "--ignore-times", "--perms", "--chmod=F600", snapshot_path, target])
+        if error:
+            return fail("rsync upload failed: %s" % error, 1)
+    try:
+        save_last_published(providers)
+    except OSError as error:
+        # The upload already succeeded; keep pulling the other machines.
+        sys.stderr.write("kodexbar-cost-sync: could not save last published snapshot: %s\n" % error)
+
+    with tempfile.TemporaryDirectory(prefix="kodexbar-cost-pull-", dir=cache_dir) as incoming:
+        error = rsync(
+            [
+                "--recursive",
+                "--times",
+                "--exclude=/" + host + ".json",
+                "--include=/*.json",
+                "--exclude=*",
+                target,
+                incoming + "/",
+            ]
+        )
+        if error:
+            return fail("rsync download failed: %s" % error, 1)
+        for name in os.listdir(incoming):
+            source = os.path.join(incoming, name)
+            if name.endswith(".json") and os.path.isfile(source) and not os.path.islink(source):
+                os.chmod(source, 0o600)
+                os.replace(source, os.path.join(cache_dir, name))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
