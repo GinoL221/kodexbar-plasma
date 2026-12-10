@@ -14,7 +14,7 @@ Each machine publishes its `codexbar cost` snapshot to the HostGator VPS over SS
 
 - T1 [S1,S3,S4] `codexbar-nan` merges cached remote cost snapshots into `cost --provider X --format json` — route: inline — commit: 350a88c (done; 9 tests incl. SIGTERM forwarding)
 - T2 [S2,S4] `scripts/kodexbar-cost-sync` publish/pull + systemd user units + install.sh + docs — route: inline — commit: 884484b (done; 5 tests; full suite 123 OK; validate-package OK)
-- T3 [S2] VPS directory, restricted authorized_keys line, per-machine key and timer enablement (user runs) — route: user — commit: n/a (VPS keys + both machines configured; notebook timer and PC reinstall of 471bde4 pending)
+- T3 [S2] VPS directory, restricted authorized_keys line, per-machine key and timer enablement (user runs) — route: user — commit: n/a (done; both timers active; PC reinstall of 471bde4 reported by the user)
 - T4 [S1-S4] Independent verification (Risk items 2, 3) and native review — route: gentle-ai-verify — commit: n/a (done; fixes 7934e6e; native review review-5bda590c4af101d2 approved)
 - T5 [S1,S4] Address native-review advisories (see L5) — route: worker — commit: 25551eb, d50c293, next fix commit (done; 135 tests OK; validate-package OK; native review review-ef30996abd123c1d approved)
 
