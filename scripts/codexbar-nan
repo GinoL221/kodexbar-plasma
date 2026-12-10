@@ -10,10 +10,12 @@ so the plasmoid renders it like any other provider. See docs/nan-adapter.md.
 
 import glob
 import json
+import math
 import os
 import re
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -778,7 +780,7 @@ def _symlink_if_exists(src, dst):
         pass
 
 
-def run_antigravity_cost_with_pruned_home(real, args):
+def run_antigravity_cost_with_pruned_home(real, args, capture=False):
     """Work around CodexBar's hardcoded 500-DB discovery cap for Antigravity cost."""
     home = os.path.expanduser("~")
     limit = _antigravity_db_limit()
@@ -809,8 +811,220 @@ def run_antigravity_cost_with_pruned_home(real, args):
                 _symlink_if_exists(full_path + suffix, os.path.join(dst_dir, name + suffix))
 
         env = dict(os.environ, HOME=tmp_home)
+        if capture:
+            return run_captured_forwarding_signals([real] + args, env=env)
         completed = subprocess.run([real] + args, env=env)
         return completed.returncode
+
+
+# Providers whose cost comes from per-machine local logs; summing them across
+# machines is meaningful. NaN cost comes from the account API, so it is excluded.
+REMOTE_COST_PROVIDERS = ("claude", "codex", "antigravity")
+REMOTE_COST_SNAPSHOT_SCHEMA = 1
+REMOTE_COST_MAX_BYTES = 4 * 1024 * 1024
+
+
+def remote_cost_dir():
+    override = os.environ.get("KODEXBAR_REMOTE_COST_DIR")
+    if override:
+        return override
+    return os.path.join(os.path.expanduser("~"), ".cache", "kodexbar", "remote-cost")
+
+
+def local_host_name():
+    return os.environ.get("KODEXBAR_HOST") or socket.gethostname()
+
+
+def remote_cost_enabled():
+    return os.environ.get("KODEXBAR_REMOTE_COST", "on").strip().lower() not in ("off", "0", "false", "no")
+
+
+def _is_amount(value):
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) and value >= 0
+
+
+def load_remote_cost_snapshots(provider_id):
+    """Return [(host, generatedAt, entry)] from other machines for one provider."""
+    directory = remote_cost_dir()
+    try:
+        names = sorted(os.listdir(directory))
+    except OSError:
+        return []
+    own_host = local_host_name()
+    found = []
+    for name in names:
+        if not name.endswith(".json"):
+            continue
+        path = os.path.join(directory, name)
+        try:
+            if not os.path.isfile(path) or os.path.getsize(path) > REMOTE_COST_MAX_BYTES:
+                continue
+            with open(path, encoding="utf-8") as handle:
+                payload = json.load(handle)
+        except (OSError, ValueError):
+            continue
+        if not isinstance(payload, dict) or payload.get("schema") != REMOTE_COST_SNAPSHOT_SCHEMA:
+            continue
+        host = payload.get("host")
+        providers = payload.get("providers")
+        if not isinstance(host, str) or not host or host == own_host or not isinstance(providers, dict):
+            continue
+        if name != host + ".json":
+            continue
+        entry = providers.get(provider_id)
+        if not isinstance(entry, dict) or not isinstance(entry.get("daily"), list):
+            continue
+        generated_at = payload.get("generatedAt")
+        found.append((host, generated_at if isinstance(generated_at, str) else None, entry))
+    return found
+
+
+def _merge_day(target, day, day_cost):
+    # An unpriced day (no totalCost) adds tokens only; keep the key absent when
+    # neither side reports a cost.
+    if "totalCost" in day or "totalCost" in target:
+        # A non-numeric local value raises here on purpose: the caller then
+        # prints the local output unmerged.
+        target["totalCost"] = target.get("totalCost", 0) + day_cost
+    target["totalTokens"] = target.get("totalTokens", 0) + day["totalTokens"]
+    for key in ("inputTokens", "outputTokens", "cacheReadTokens", "cacheCreationTokens"):
+        if _is_amount(day.get(key)) and _is_amount(target.get(key)):
+            target[key] += day[key]
+    models = list(target.get("modelsUsed") or [])
+    for model in day.get("modelsUsed") or []:
+        if isinstance(model, str) and model not in models:
+            models.append(model)
+    if models:
+        target["modelsUsed"] = models
+    breakdowns = [dict(item) for item in target.get("modelBreakdowns") or [] if isinstance(item, dict)]
+    by_name = {item.get("modelName"): item for item in breakdowns}
+    for item in day.get("modelBreakdowns") or []:
+        if not isinstance(item, dict) or not isinstance(item.get("modelName"), str):
+            continue
+        cost = item.get("cost") if _is_amount(item.get("cost")) else 0
+        tokens = item.get("totalTokens") if _is_amount(item.get("totalTokens")) else 0
+        existing = by_name.get(item["modelName"])
+        if existing is None:
+            existing = {"modelName": item["modelName"], "cost": 0, "totalTokens": 0}
+            breakdowns.append(existing)
+            by_name[item["modelName"]] = existing
+        existing["cost"] = (existing.get("cost") or 0) + cost
+        existing["totalTokens"] = (existing.get("totalTokens") or 0) + tokens
+    target["modelBreakdowns"] = breakdowns
+
+
+def merge_remote_cost(local_entry, remotes, today):
+    """Add other machines' daily cost within the 30-day window to a local entry."""
+    window_start = (today - timedelta(days=29)).strftime("%Y-%m-%d")
+    today_str = today.strftime("%Y-%m-%d")
+    merged = dict(local_entry)
+    days = {}
+    for day in local_entry.get("daily") or []:
+        if isinstance(day, dict) and isinstance(day.get("date"), str):
+            days[day["date"]] = dict(day)
+    added_cost = added_tokens = today_cost = today_tokens = 0
+    sources = []
+    for host, generated_at, entry in remotes:
+        sources.append({"host": host, "generatedAt": generated_at})
+        for day in entry["daily"]:
+            if not isinstance(day, dict):
+                continue
+            date = day.get("date")
+            if (
+                not isinstance(date, str)
+                or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", date)
+                or not (window_start <= date <= today_str)
+                or ("totalCost" in day and not _is_amount(day["totalCost"]))
+                or not _is_amount(day.get("totalTokens"))
+            ):
+                continue
+            day_cost = day.get("totalCost", 0)
+            target = days.setdefault(date, {"date": date})
+            _merge_day(target, day, day_cost)
+            added_cost += day_cost
+            added_tokens += day["totalTokens"]
+            if date == today_str:
+                today_cost += day_cost
+                today_tokens += day["totalTokens"]
+    for key, extra in (
+        ("sessionCostUSD", today_cost),
+        ("sessionTokens", today_tokens),
+        ("last30DaysCostUSD", added_cost),
+        ("last30DaysTokens", added_tokens),
+    ):
+        if _is_amount(merged.get(key)):
+            merged[key] = merged[key] + extra
+    merged["daily"] = [days[date] for date in sorted(days)]
+    merged["remoteCostSources"] = sources
+    return merged
+
+
+PR_SET_PDEATHSIG = 1
+
+
+def die_with_parent():
+    """In the child: get SIGKILL when the wrapper dies, even by SIGKILL (Linux)."""
+    try:
+        import ctypes
+
+        ctypes.CDLL(None, use_errno=True).prctl(PR_SET_PDEATHSIG, signal.SIGKILL, 0, 0, 0)
+    except (OSError, AttributeError):
+        pass
+
+
+def run_captured_forwarding_signals(cmd, env=None):
+    """Run cmd capturing stdout; forward termination signals so no child is orphaned.
+
+    Without remote snapshots the wrapper exec()s codexbar, so a widget timeout
+    kills codexbar itself. When it must capture output to merge, it forwards
+    SIGTERM/SIGINT/SIGHUP to the child to keep that guarantee.
+    """
+    proc = subprocess.Popen(
+        cmd, env=env, stdout=subprocess.PIPE, text=True, preexec_fn=die_with_parent
+    )
+
+    def forward(signum, _frame):
+        try:
+            proc.send_signal(signum)
+            proc.wait(timeout=5)
+        except (OSError, subprocess.TimeoutExpired):
+            proc.kill()
+        sys.exit(128 + signum)
+
+    previous = {sig: signal.signal(sig, forward) for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)}
+    try:
+        stdout, _ = proc.communicate()
+    finally:
+        for sig, handler in previous.items():
+            signal.signal(sig, handler)
+    return proc.returncode, stdout
+
+
+def finish_cost_with_remote(provider, stdout, returncode, remotes):
+    """Print local cost output, summed with remote snapshots when it is a valid entry."""
+    try:
+        entries = json.loads(stdout)
+    except ValueError:
+        entries = None
+    if (
+        returncode != 0
+        or not isinstance(entries, list)
+        or len(entries) != 1
+        or not isinstance(entries[0], dict)
+        or entries[0].get("provider") != provider
+        or entries[0].get("error") is not None
+    ):
+        sys.stdout.write(stdout)
+        return returncode
+    today = utc_now().astimezone().date()
+    try:
+        output = json.dumps([merge_remote_cost(entries[0], remotes, today)], allow_nan=False)
+    except (TypeError, ValueError, AttributeError):
+        # Unexpected local shape: never hide local cost because of the merge.
+        sys.stdout.write(stdout)
+        return returncode
+    print(output)
+    return returncode
 
 
 def main(args):
@@ -825,10 +1039,27 @@ def main(args):
         print(json.dumps([entry]))
         return 1 if "error" in entry else 0
 
+    remotes = []
+    if (
+        bool(args)
+        and args[0] == "cost"
+        and wants_json(args)
+        and provider in REMOTE_COST_PROVIDERS
+        and remote_cost_enabled()
+    ):
+        remotes = load_remote_cost_snapshots(provider)
+
     if bool(args) and args[0] == "cost" and provider == "antigravity":
-        pruned_rc = run_antigravity_cost_with_pruned_home(real, args)
-        if pruned_rc is not None:
-            return pruned_rc
+        pruned = run_antigravity_cost_with_pruned_home(real, args, capture=bool(remotes))
+        if pruned is not None:
+            if not remotes:
+                return pruned
+            returncode, stdout = pruned
+            return finish_cost_with_remote(provider, stdout, returncode, remotes)
+
+    if remotes:
+        returncode, stdout = run_captured_forwarding_signals([real] + args)
+        return finish_cost_with_remote(provider, stdout, returncode, remotes)
 
     if bool(args) and args[0] == "usage" and provider in (None, "all", "claude"):
         maybe_refresh_claude_oauth()
