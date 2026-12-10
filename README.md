@@ -82,8 +82,9 @@ cd kodexbar-plasma
 The script automatically:
 1. Verifies system dependencies (`kpackagetool6`, `python3`, `QtQuick.LocalStorage`, `codexbar`).
 2. Installs the NaN Cloud adapter to `~/.local/bin/codexbar-nan` and guides API key configuration.
-3. Installs or updates the Plasma applet.
-4. Optionally restarts `plasmashell` to apply changes immediately.
+3. Installs the optional cross-machine cost sync (`~/.local/bin/kodexbar-cost-sync` plus systemd user units, never enabled automatically).
+4. Installs or updates the Plasma applet.
+5. Optionally restarts `plasmashell` to apply changes immediately.
 
 ### Manual install
 
@@ -163,6 +164,10 @@ For a selected provider that CodexBar's `cost` subcommand supports (`codex` or `
 - Never requested, computed, or shown for `All`, or for a provider the `cost` subcommand does not support.
 - Fail-closed: an empty, malformed, non-matching, failed, or timed-out (60s) cost result simply hides the Cost section; it never hides, delays, or otherwise affects Usage, and never surfaces raw diagnostics.
 - Reported, not priced: the widget formats CLI-reported totals but does not calculate token prices. Valid daily entries can also produce a histogram of up to 30 date-sorted days; bars use cost when positive and otherwise tokens. A primary model is selected by summing valid model-breakdown costs across valid daily entries, with token totals breaking cost ties.
+
+### Optional: cost summed across machines
+
+To show the combined local cost of several machines (for example a desktop and a notebook), each machine can publish its `claude`, `codex` and `antigravity` cost snapshot to a shared rsync target and pull the others. `codexbar-nan` then sums them into `cost` output. Setup and the restricted-SSH model: [docs/cost-sync.md](docs/cost-sync.md).
 
 ### Optional: NaN Cloud usage
 

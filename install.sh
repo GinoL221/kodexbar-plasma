@@ -145,6 +145,19 @@ else
     fi
 fi
 
+# Sincronización opcional de costos entre equipos (docs/cost-sync.md)
+printf '\n   Instalando sincronización de costos entre equipos (opcional, no se activa sola)...\n'
+mkdir -p "$HOME/.local/bin"
+install -m 755 "$REPO_DIR/scripts/kodexbar-cost-sync" "$HOME/.local/bin/kodexbar-cost-sync"
+mkdir -p "$HOME/.config/systemd/user"
+install -m 644 "$REPO_DIR/deploy/cost-sync/kodexbar-cost-sync.service" "$HOME/.config/systemd/user/kodexbar-cost-sync.service"
+install -m 644 "$REPO_DIR/deploy/cost-sync/kodexbar-cost-sync.timer" "$HOME/.config/systemd/user/kodexbar-cost-sync.timer"
+if command -v systemctl >/dev/null 2>&1; then
+    systemctl --user daemon-reload >/dev/null 2>&1 || true
+fi
+printf '   ✓ kodexbar-cost-sync instalado. Para activarlo, configuralo según docs/cost-sync.md y ejecutá:\n'
+printf '     systemctl --user enable --now kodexbar-cost-sync.timer\n'
+
 # 4. Instalar o actualizar el applet en KDE Plasma
 printf '\n3. Instalando applet en KDE Plasma...\n'
 PACKAGE_DIR="$HOME/.local/share/plasma/plasmoids/org.kde.plasma.kodexbar.plasma"
