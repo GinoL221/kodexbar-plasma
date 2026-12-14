@@ -974,6 +974,253 @@ class FailureAndConfigTest(AdapterTestCase):
         self.assertEqual(json.loads(result.stdout)[0], CLAUDE_ENTRY)
 
 
+class GrokCliFallbackTest(AdapterTestCase):
+    GROK_ERROR_ENTRY = {
+        "provider": "grok",
+        "source": "auto",
+        "error": {
+            "kind": "provider",
+            "code": 1,
+            "message": "Grok auth.json exists but contains no access tokens.",
+        },
+    }
+
+    GROK_USAGE_JSON = {
+        "status": "ok",
+        "plan": "Plus",
+        "period": "weekly",
+        "usedPercent": 24.326923,
+        "resetsAt": "2026-12-16T04:25:26Z",
+        "payAsYouGo": {"mode": "unlimited", "usedCents": 0},
+        "partialFailure": None,
+    }
+
+    def fake_grok_cli(self, usage_stdout=None, usage_exit=0, whoami_stdout="✓ Logged in as user@example.com", whoami_exit=0):
+        grok_calls = Path(self.tmp.name) / "grok_calls.txt"
+        grok_bin = Path(self.tmp.name) / "grok"
+        usage_body = json.dumps(self.GROK_USAGE_JSON) if usage_stdout is None else usage_stdout
+        grok_bin.write_text(
+            f"#!/bin/sh\n"
+            f'echo "$@" >> "{grok_calls}"\n'
+            f'case "$1" in\n'
+            f"  usage)\n"
+            f"    cat <<'EOF'\n{usage_body}\nEOF\n"
+            f"    exit {usage_exit}\n"
+            f"    ;;\n"
+            f"  whoami)\n"
+            f"    cat <<'EOF'\n{whoami_stdout}\nEOF\n"
+            f"    exit {whoami_exit}\n"
+            f"    ;;\n"
+            f"esac\n"
+            f"exit 1\n"
+        )
+        grok_bin.chmod(grok_bin.stat().st_mode | stat.S_IXUSR)
+        return grok_bin, grok_calls
+
+    def test_multi_provider_grok_error_falls_back_to_grok_cli(self):
+        grok_bin, grok_calls = self.fake_grok_cli()
+        real = self.fake_codexbar(json.dumps([CLAUDE_ENTRY, self.GROK_ERROR_ENTRY]))
+        with FakeNanServer() as server:
+            result = self.run_adapter(
+                ["usage", "--format", "json", "--json-only"],
+                server,
+                real,
+                env_extra={"GROK_BIN": str(grok_bin)},
+            )
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        entries = json.loads(result.stdout)
+        by_provider = {entry["provider"]: entry for entry in entries}
+        grok = by_provider["grok"]
+        self.assertEqual(grok["source"], "cli")
+        self.assertEqual(grok["usage"]["secondary"]["usedPercent"], 24.33)
+        self.assertEqual(grok["usage"]["secondary"]["windowMinutes"], 10080)
+        self.assertEqual(grok["usage"]["secondary"]["resetsAt"], "2026-12-16T04:25:26Z")
+        self.assertEqual(grok["usage"]["loginMethod"], "Plus")
+        self.assertEqual(grok["usage"]["accountEmail"], "user@example.com")
+        self.assertEqual(
+            grok["usage"]["identity"],
+            {
+                "providerID": "grok",
+                "loginMethod": "Plus",
+                "accountEmail": "user@example.com",
+            },
+        )
+        self.assertEqual(grok_calls.read_text().splitlines(), ["usage --json", "whoami"])
+
+    def test_single_provider_grok_error_falls_back_and_exits_zero(self):
+        grok_bin, grok_calls = self.fake_grok_cli()
+        real = self.fake_codexbar(json.dumps([self.GROK_ERROR_ENTRY]), exit_code=1)
+        with FakeNanServer() as server:
+            result = self.run_adapter(
+                ["usage", "--provider", "grok", "--format", "json", "--json-only"],
+                server,
+                real,
+                env_extra={"GROK_BIN": str(grok_bin)},
+            )
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        entries = json.loads(result.stdout)
+        self.assertEqual(len(entries), 1)
+        self.assertEqual(entries[0]["provider"], "grok")
+        self.assertEqual(entries[0]["source"], "cli")
+        self.assertEqual(entries[0]["usage"]["secondary"]["usedPercent"], 24.33)
+        self.assertEqual(grok_calls.read_text().splitlines(), ["usage --json", "whoami"])
+
+    def test_upstream_grok_usage_does_not_invoke_grok_cli_fallback(self):
+        grok_bin, grok_calls = self.fake_grok_cli()
+        upstream_grok = {
+            "provider": "grok",
+            "source": "grok-web",
+            "usage": {"primary": {"usedPercent": 91}},
+        }
+        real = self.fake_codexbar(json.dumps([upstream_grok]))
+        with FakeNanServer() as server:
+            result = self.run_adapter(
+                ["usage", "--format", "json", "--json-only"],
+                server,
+                real,
+                env_extra={"GROK_BIN": str(grok_bin)},
+            )
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        entries = json.loads(result.stdout)
+        grok = [entry for entry in entries if entry.get("provider") == "grok"][0]
+        self.assertEqual(grok, upstream_grok)
+        self.assertFalse(grok_calls.exists())
+
+    def test_grok_fallback_failures_preserve_original_error_and_exit_code(self):
+        real = self.fake_codexbar(json.dumps([self.GROK_ERROR_ENTRY]), exit_code=1)
+        with FakeNanServer() as server:
+            missing_result = self.run_adapter(
+                ["usage", "--provider", "grok", "--format", "json", "--json-only"],
+                server,
+                real,
+                env_extra={"GROK_BIN": ""},
+            )
+
+            err_bin, _ = self.fake_grok_cli(usage_stdout=json.dumps({"status": "error"}), usage_exit=0)
+            status_err_result = self.run_adapter(
+                ["usage", "--provider", "grok", "--format", "json", "--json-only"],
+                server,
+                real,
+                env_extra={"GROK_BIN": str(err_bin)},
+            )
+
+            bad_json_bin, _ = self.fake_grok_cli(usage_stdout="not-json", usage_exit=0)
+            bad_json_result = self.run_adapter(
+                ["usage", "--provider", "grok", "--format", "json", "--json-only"],
+                server,
+                real,
+                env_extra={"GROK_BIN": str(bad_json_bin)},
+            )
+
+            nonzero_bin, _ = self.fake_grok_cli(usage_exit=2)
+            nonzero_result = self.run_adapter(
+                ["usage", "--provider", "grok", "--format", "json", "--json-only"],
+                server,
+                real,
+                env_extra={"GROK_BIN": str(nonzero_bin)},
+            )
+
+        for res in (missing_result, status_err_result, bad_json_result, nonzero_result):
+            self.assertEqual(res.returncode, 1)
+            self.assertEqual(json.loads(res.stdout), [self.GROK_ERROR_ENTRY])
+
+    def test_period_mapping_and_auth_json_email_skip_whoami(self):
+        from datetime import UTC, datetime
+
+        adapter = load_adapter_module()
+        now = datetime.strptime(NOW, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC)
+
+        weekly = adapter.build_grok_cli_entry({"status": "ok", "period": "weekly", "usedPercent": 12.5}, now)
+        self.assertEqual(weekly["usage"]["secondary"]["windowMinutes"], 10080)
+        self.assertEqual(weekly["usage"]["secondary"]["usedPercent"], 12.5)
+
+        monthly = adapter.build_grok_cli_entry({"status": "ok", "period": "monthly", "usedPercent": 33.333}, now)
+        self.assertEqual(monthly["usage"]["tertiary"]["windowMinutes"], 43200)
+        self.assertEqual(monthly["usage"]["tertiary"]["usedPercent"], 33.33)
+
+        daily = adapter.build_grok_cli_entry({"status": "ok", "period": "daily", "usedPercent": 5}, now)
+        self.assertEqual(daily["usage"]["primary"]["windowMinutes"], 1440)
+
+        unknown = adapter.build_grok_cli_entry({"status": "ok", "period": "burst", "usedPercent": 8}, now)
+        self.assertIn("primary", unknown["usage"])
+        self.assertNotIn("windowMinutes", unknown["usage"]["primary"])
+
+        grok_dir = self.home / ".grok"
+        grok_dir.mkdir(parents=True, exist_ok=True)
+        (grok_dir / "auth.json").write_text(json.dumps({"cursor::session": {"email": "auth@example.com"}}))
+        grok_bin, grok_calls = self.fake_grok_cli()
+        real = self.fake_codexbar(json.dumps([self.GROK_ERROR_ENTRY]), exit_code=1)
+        with FakeNanServer() as server:
+            result = self.run_adapter(
+                ["usage", "--provider", "grok", "--format", "json", "--json-only"],
+                server,
+                real,
+                env_extra={"GROK_BIN": str(grok_bin)},
+            )
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        entries = json.loads(result.stdout)
+        self.assertEqual(entries[0]["usage"]["accountEmail"], "auth@example.com")
+        self.assertEqual(grok_calls.read_text().splitlines(), ["usage --json"])
+
+    def test_per_provider_parallel_mode_applies_grok_cli_fallback(self):
+        cfg_dir = self.home / ".config" / "codexbar"
+        cfg_dir.mkdir(parents=True, exist_ok=True)
+        (cfg_dir / "config.json").write_text(json.dumps({
+            "providers": [
+                {"id": "claude", "enabled": True, "source": "oauth"},
+                {"id": "grok", "enabled": True},
+            ]
+        }))
+        claude_dir = self.home / ".claude"
+        claude_dir.mkdir(parents=True, exist_ok=True)
+        (claude_dir / ".credentials.json").write_text(json.dumps({
+            "claudeAiOauth": {"refreshToken": "rt", "expiresAt": 9999999999999}
+        }))
+        grok_bin, grok_calls = self.fake_grok_cli()
+
+        claude_payload = json.dumps([CLAUDE_ENTRY])
+        grok_err_payload = json.dumps([self.GROK_ERROR_ENTRY])
+        script = Path(self.tmp.name) / "codexbar"
+        script.write_text(
+            f"#!/bin/sh\n"
+            f'echo "$@" >> "{self.calls}"\n'
+            f'case "$*" in\n'
+            f'  *"--provider claude"*)\n'
+            f"    cat <<'EOF'\n{claude_payload}\nEOF\n"
+            f"    exit 0\n"
+            f"    ;;\n"
+            f'  *"--provider grok"*)\n'
+            f"    cat <<'EOF'\n{grok_err_payload}\nEOF\n"
+            f"    exit 1\n"
+            f"    ;;\n"
+            f"esac\n"
+            f"exit 1\n"
+        )
+        script.chmod(script.stat().st_mode | stat.S_IXUSR)
+
+        with FakeNanServer() as server:
+            result = self.run_adapter(
+                ["usage", "--format", "json", "--json-only"],
+                server,
+                script,
+                env_extra={"GROK_BIN": str(grok_bin)},
+            )
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        entries = json.loads(result.stdout)
+        by_provider = {entry["provider"]: entry for entry in entries}
+        self.assertEqual(by_provider["claude"], CLAUDE_ENTRY)
+        self.assertEqual(by_provider["grok"]["source"], "cli")
+        self.assertEqual(by_provider["grok"]["usage"]["secondary"]["usedPercent"], 24.33)
+        self.assertEqual(by_provider["grok"]["usage"]["accountEmail"], "user@example.com")
+        self.assertIn("usage", by_provider["nan"])
+        self.assertEqual(grok_calls.read_text().splitlines(), ["usage --json", "whoami"])
+
+
 class FakeUrl:
     def __init__(self, url):
         self.url = url
