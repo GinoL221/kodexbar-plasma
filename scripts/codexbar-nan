@@ -444,10 +444,157 @@ def resolve_claude_email():
     return None
 
 
+GROK_EMAIL_PATTERN = re.compile(
+    r"[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}"
+)
+
+
+def find_grok_cli():
+    """Return the executable path to the Grok Build CLI, or None if unavailable."""
+    if "GROK_BIN" in os.environ:
+        candidate = os.environ["GROK_BIN"].strip()
+        return candidate if candidate and os.access(candidate, os.X_OK) else None
+    candidates = [shutil.which("grok")] + [
+        os.path.join(os.path.expanduser("~"), ".local", "bin", "grok"),
+        "/usr/local/bin/grok",
+        "/usr/bin/grok",
+    ]
+    for candidate in candidates:
+        if candidate and os.access(candidate, os.X_OK):
+            return candidate
+    return None
+
+
+def resolve_grok_email(grok_bin=None, allow_cli=False):
+    """Return the active Grok account email from ~/.grok/auth.json or `grok whoami`."""
+    auth_path = os.path.join(os.path.expanduser("~"), ".grok", "auth.json")
+    data = _read_json_dict(auth_path)
+    if data:
+        candidates = [data] + [v for v in data.values() if isinstance(v, dict)]
+        for obj in candidates:
+            email = obj.get("email")
+            if isinstance(email, str) and "@" in email.strip():
+                return email.strip()
+    if not allow_cli:
+        return None
+    binary = grok_bin or find_grok_cli()
+    if not binary:
+        return None
+    try:
+        stdout, returncode = run_command_with_timeout([binary, "whoami"], timeout=5.0)
+    except Exception:
+        return None
+    if returncode != 0 or not isinstance(stdout, str):
+        return None
+    match = GROK_EMAIL_PATTERN.search(stdout)
+    return match.group(0) if match else None
+
+
 EMAIL_RESOLVERS = {
     "antigravity": resolve_antigravity_email,
     "claude": resolve_claude_email,
+    "grok": resolve_grok_email,
 }
+
+
+def build_grok_cli_entry(report, now, email=None):
+    """Convert `grok usage --json` output into a CodexBar usage JSON entry."""
+    if not isinstance(report, dict) or report.get("status") != "ok":
+        return None
+    used_percent = report.get("usedPercent")
+    if isinstance(used_percent, bool) or not isinstance(used_percent, (int, float)) or not math.isfinite(used_percent):
+        return None
+
+    period = str(report.get("period") or "").strip().lower()
+    if period == "weekly":
+        window_key = "secondary"
+        window_minutes = 7 * 24 * 60
+    elif period == "monthly":
+        window_key = "tertiary"
+        window_minutes = 30 * 24 * 60
+    elif period == "daily":
+        window_key = "primary"
+        window_minutes = 24 * 60
+    else:
+        window_key = "primary"
+        window_minutes = None
+
+    window = {"usedPercent": round(float(used_percent), 2)}
+    if window_minutes is not None:
+        window["windowMinutes"] = window_minutes
+    resets_at = report.get("resetsAt")
+    if isinstance(resets_at, str) and resets_at.strip():
+        window["resetsAt"] = resets_at.strip()
+
+    identity = {"providerID": "grok"}
+    usage = {
+        "updatedAt": now.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "identity": identity,
+        window_key: window,
+    }
+    plan = report.get("plan")
+    if isinstance(plan, str) and plan.strip():
+        plan_text = plan.strip()
+        identity["loginMethod"] = plan_text
+        usage["loginMethod"] = plan_text
+    if isinstance(email, str) and email.strip():
+        email_text = email.strip()
+        identity["accountEmail"] = email_text
+        usage["accountEmail"] = email_text
+
+    return {"provider": "grok", "source": "cli", "usage": usage}
+
+
+def collect_grok_cli_entry():
+    """Fetch Grok usage directly from `grok usage --json` as a fallback for older codexbar."""
+    grok_bin = find_grok_cli()
+    if not grok_bin:
+        return None
+    try:
+        timeout = float(os.environ.get("GROK_CLI_TIMEOUT", "10"))
+    except ValueError:
+        timeout = 10.0
+    try:
+        raw_out, returncode = run_command_with_timeout([grok_bin, "usage", "--json"], timeout=timeout)
+    except Exception:
+        return None
+    if returncode != 0:
+        return None
+    try:
+        report = json.loads(raw_out)
+    except ValueError:
+        return None
+    entry = build_grok_cli_entry(report, utc_now())
+    if entry is None:
+        return None
+    email = resolve_grok_email(grok_bin, allow_cli=True)
+    if email:
+        entry["usage"]["accountEmail"] = email
+        entry["usage"]["identity"]["accountEmail"] = email
+    return entry
+
+
+def apply_grok_cli_fallback(entries):
+    """Replace failing Grok entries with `grok usage --json` output when available."""
+    if not isinstance(entries, list):
+        return False
+    fallback_loaded = False
+    fallback_entry = None
+    replaced = False
+    for index, entry in enumerate(entries):
+        if (
+            isinstance(entry, dict)
+            and entry.get("provider") == "grok"
+            and entry.get("error") is not None
+            and "usage" not in entry
+        ):
+            if not fallback_loaded:
+                fallback_entry = collect_grok_cli_entry()
+                fallback_loaded = True
+            if fallback_entry is not None:
+                entries[index] = fallback_entry
+                replaced = True
+    return replaced
 
 
 def has_codex_cli_auth():
@@ -640,6 +787,8 @@ def collect_per_provider_entries(real, args):
             )
             parsed = json.loads(raw_out)
             if isinstance(parsed, list):
+                if pid == "grok":
+                    apply_grok_cli_fallback(parsed)
                 results_by_provider[pid] = parsed
                 return
         except subprocess.TimeoutExpired:
@@ -1064,6 +1213,20 @@ def main(args):
     if bool(args) and args[0] == "usage" and provider in (None, "all", "claude"):
         maybe_refresh_claude_oauth()
 
+    if bool(args) and args[0] == "usage" and wants_json(args) and provider == "grok":
+        returncode, stdout = run_captured_forwarding_signals([real] + args)
+        try:
+            entries = json.loads(stdout)
+        except ValueError:
+            entries = None
+        if isinstance(entries, list):
+            if apply_grok_cli_fallback(entries) or returncode == 0:
+                enrich_provider_emails(entries)
+                print(json.dumps(entries))
+                return 0
+        sys.stdout.write(stdout)
+        return returncode
+
     merges = bool(args) and args[0] == "usage" and wants_json(args) and provider in (None, "all", "nan")
     if not merges:
         os.execv(real, [real] + args)
@@ -1103,6 +1266,7 @@ def main(args):
     if not isinstance(entries, list):
         sys.stdout.write(raw_stdout)
         return returncode
+    apply_grok_cli_fallback(entries)
     sanitize_logged_out_providers(entries)
     enrich_provider_emails(entries)
     entries.append(holder["entry"])
