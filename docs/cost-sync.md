@@ -22,7 +22,7 @@ kodexbar-cost-sync ──upload──►   A.json  B.json   ◄──upload─�
 codexbar-nan cost --provider X  ── sums local + remote daily entries ──► widget
 ```
 
-1. A systemd user timer runs `kodexbar-cost-sync` every 15 minutes.
+1. A systemd user calendar timer schedules `kodexbar-cost-sync` at each quarter hour, with a randomized delay of up to 60 seconds (and systemd timer accuracy may add further delay). With `Persistent=true`, if one or more scheduled times were missed while the timer was inactive, systemd coalesces them into one catch-up activation when the timer becomes active; the randomized delay also applies to that activation.
 2. It runs `codexbar-nan cost --provider <id> --format json --json-only` with `KODEXBAR_REMOTE_COST=off`, so it publishes **local-only** cost and never re-publishes merged data.
 3. The snapshot keeps only daily totals and model breakdowns (`date`, `totalCost`, `totalTokens`, token kinds, `modelsUsed`, `modelBreakdowns`). Account email, organization and every other field are dropped.
 4. It uploads `<host>.json` and downloads every other `*.json` into `~/.cache/kodexbar/remote-cost/`.
