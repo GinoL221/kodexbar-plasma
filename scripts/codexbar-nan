@@ -1041,13 +1041,17 @@ def load_remote_cost_snapshots(provider_id):
     return found
 
 
-def _merge_day(target, day, day_cost):
-    # An unpriced day (no totalCost) adds tokens only; keep the key absent when
-    # neither side reports a cost.
-    if "totalCost" in day or "totalCost" in target:
-        # A non-numeric local value raises here on purpose: the caller then
-        # prints the local output unmerged.
-        target["totalCost"] = target.get("totalCost", 0) + day_cost
+def _add_price(target, key, price, status="costStatus"):
+    """Keep a known subtotal distinct from an entirely unknown price."""
+    incomplete = status in target or price is None
+    if price is not None:
+        target[key] = target.get(key, 0) + price
+    if incomplete:
+        target[status] = "partial" if key in target else "unknown"
+
+
+def _merge_day(target, day):
+    _add_price(target, "totalCost", day.get("totalCost"))
     target["totalTokens"] = target.get("totalTokens", 0) + day["totalTokens"]
     for key in ("inputTokens", "outputTokens", "cacheReadTokens", "cacheCreationTokens"):
         if _is_amount(day.get(key)) and _is_amount(target.get(key)):
@@ -1063,14 +1067,14 @@ def _merge_day(target, day, day_cost):
     for item in day.get("modelBreakdowns") or []:
         if not isinstance(item, dict) or not isinstance(item.get("modelName"), str):
             continue
-        cost = item.get("cost") if _is_amount(item.get("cost")) else 0
+        cost = item.get("cost") if _is_amount(item.get("cost")) else None
         tokens = item.get("totalTokens") if _is_amount(item.get("totalTokens")) else 0
         existing = by_name.get(item["modelName"])
         if existing is None:
-            existing = {"modelName": item["modelName"], "cost": 0, "totalTokens": 0}
+            existing = {"modelName": item["modelName"], "totalTokens": 0}
             breakdowns.append(existing)
             by_name[item["modelName"]] = existing
-        existing["cost"] = (existing.get("cost") or 0) + cost
+        _add_price(existing, "cost", cost)
         existing["totalTokens"] = (existing.get("totalTokens") or 0) + tokens
     target["modelBreakdowns"] = breakdowns
 
@@ -1079,12 +1083,49 @@ def merge_remote_cost(local_entry, remotes, today):
     """Add other machines' daily cost within the 30-day window to a local entry."""
     window_start = (today - timedelta(days=29)).strftime("%Y-%m-%d")
     today_str = today.strftime("%Y-%m-%d")
+    local_days = local_entry.get("daily")
+    if not isinstance(local_days, list):
+        return local_entry
     merged = dict(local_entry)
+    periods = ("session", "last30Days")
+    empty_local = not local_days and not any(
+        merged.get(period + suffix) for period in periods for suffix in ("Tokens", "CostUSD")
+    )
+    for period in periods:
+        for suffix in ("Tokens", "CostUSD"):
+            key = period + suffix
+            if key in merged and not _is_amount(merged[key]):
+                return local_entry
+            if key not in merged and not empty_local:
+                return local_entry
+        merged.setdefault(period + "Tokens", 0)
+        # An empty local period contributes no price evidence, even if
+        # CodexBar emits an explicit zero summary for that empty period.
+        if not merged[period + "Tokens"] and not merged.get(period + "CostUSD"):
+            merged.pop(period + "CostUSD", None)
+
     days = {}
-    for day in local_entry.get("daily") or []:
-        if isinstance(day, dict) and isinstance(day.get("date"), str):
-            days[day["date"]] = dict(day)
-    added_cost = added_tokens = today_cost = today_tokens = 0
+    for day in local_days:
+        if not isinstance(day, dict) or not isinstance(day.get("date"), str):
+            return local_entry
+        target = dict(day)
+        if "totalCost" not in day:
+            target["costStatus"] = "unknown"
+            for period in periods:
+                if period == "session" and day["date"] != today_str:
+                    continue
+                if window_start <= day["date"] <= today_str:
+                    key = period + "CostUSD"
+                    if not merged.get(key):
+                        merged.pop(key, None)
+                    _add_price(merged, key, None, period + "CostStatus")
+        if "modelBreakdowns" in day:
+            target["modelBreakdowns"] = [dict(item) for item in day["modelBreakdowns"] or []]
+        for item in target.get("modelBreakdowns", []):
+            if "cost" not in item:
+                item["costStatus"] = "unknown"
+        days[day["date"]] = target
+    accepted = False
     sources = []
     for host, generated_at, entry in remotes:
         sources.append({"host": host, "generatedAt": generated_at})
@@ -1100,22 +1141,23 @@ def merge_remote_cost(local_entry, remotes, today):
                 or not _is_amount(day.get("totalTokens"))
             ):
                 continue
-            day_cost = day.get("totalCost", 0)
+            try:
+                datetime.fromisoformat(date)
+            except ValueError:
+                continue
+            accepted = True
             target = days.setdefault(date, {"date": date})
-            _merge_day(target, day, day_cost)
-            added_cost += day_cost
-            added_tokens += day["totalTokens"]
-            if date == today_str:
-                today_cost += day_cost
-                today_tokens += day["totalTokens"]
-    for key, extra in (
-        ("sessionCostUSD", today_cost),
-        ("sessionTokens", today_tokens),
-        ("last30DaysCostUSD", added_cost),
-        ("last30DaysTokens", added_tokens),
-    ):
-        if _is_amount(merged.get(key)):
-            merged[key] = merged[key] + extra
+            _merge_day(target, day)
+            for period in periods:
+                if period == "session" and date != today_str:
+                    continue
+                merged[period + "Tokens"] += day["totalTokens"]
+                _add_price(merged, period + "CostUSD", day.get("totalCost"), period + "CostStatus")
+    if not accepted:
+        return local_entry
+    for period in periods:
+        if period + "CostStatus" not in merged:
+            merged.setdefault(period + "CostUSD", 0)
     merged["daily"] = [days[date] for date in sorted(days)]
     merged["remoteCostSources"] = sources
     return merged

@@ -105,6 +105,49 @@ class RemoteCostMergeTest(AdapterTestCase):
                 env_extra=env,
             )
 
+    def merged(self, provider, days, **local):
+        self.write_snapshot("desktop.json", snapshot("desktop", {provider: {"daily": days}}))
+        result = self.run_cost(provider, [dict({"provider": provider, "daily": []}, **local)])
+        self.assertEqual((result.returncode, result.stderr), (0, ""))
+        return json.loads(result.stdout)[0]
+
+    def test_missing_summaries_with_22_remote_days(self):
+        days = [{"date": f"2026-10-{i:02}", "totalTokens": 100, "totalCost": 0.25}
+                for i in range(6, 27)] + [REMOTE_CLAUDE["daily"][-1]]
+        for provider in ("codex", "claude", "antigravity"):
+            with self.subTest(provider=provider):
+                result = self.merged(provider, days)
+                self.assertEqual(len(result["daily"]), 22)
+                self.assertEqual(result["daily"][-1], days[-1])
+                self.assertEqual(result["sessionTokens"], 600)
+                self.assertEqual(result["sessionCostUSD"], 1)
+                self.assertEqual(result["last30DaysTokens"], 2700)
+                self.assertEqual(result["last30DaysCostUSD"], 6.25)
+
+    def test_empty_or_invalid_days_do_not_create_summaries(self):
+        for days in ([], [{"date": "2026-10-32", "totalTokens": 5}], [{}]):
+            self.assertEqual(self.merged("codex", days), {"provider": "codex", "daily": []})
+
+    def test_unpriced_history_does_not_hide_known_empty_today(self):
+        day = {"date": "2026-10-06", "totalTokens": 9}
+        result = self.merged("codex", [day])
+        self.assertEqual((result["sessionTokens"], result["sessionCostUSD"]), (0, 0))
+        self.assertEqual(result["last30DaysTokens"], 9)
+        self.assertNotIn("last30DaysCostUSD", result)
+        self.assertEqual(result["last30DaysCostStatus"], "unknown")
+        self.assertEqual(result["daily"][0]["costStatus"], "unknown")
+
+    def test_zero_price_and_unpriced_model_on_same_day(self):
+        model = {"modelName": "test", "totalTokens": 9}
+        day = {"date": "2026-11-04", "totalTokens": 9, "modelBreakdowns": [model]}
+        priced = dict(day, totalCost=0, modelBreakdowns=[dict(model, cost=0)])
+        result = self.merged("codex", [day, priced])
+        self.assertEqual(result["sessionCostStatus"], "partial")
+        self.assertEqual(result["sessionCostUSD"], 0)
+        self.assertEqual(result["daily"][0]["costStatus"], "partial")
+        self.assertEqual(result["daily"][0]["modelBreakdowns"],
+                         [dict(model, totalTokens=18, cost=0, costStatus="partial")])
+
     def test_sums_remote_machine_cost_into_local_cost(self):
         self.write_snapshot("desktop.json", snapshot("desktop", {"claude": REMOTE_CLAUDE}))
 
@@ -304,11 +347,14 @@ class RemoteCostMergeTest(AdapterTestCase):
             {
                 "date": "2026-11-02",
                 "totalTokens": 700,
-                "modelBreakdowns": [{"modelName": "unpriced-model", "cost": 0, "totalTokens": 700}],
+                "costStatus": "unknown",
+                "modelBreakdowns": [{"modelName": "unpriced-model", "costStatus": "unknown", "totalTokens": 700}],
             },
         )
         self.assertAlmostEqual(merged["daily"][-1]["totalCost"], 1.5)
         self.assertEqual(merged["daily"][-1]["totalTokens"], 1300)
+        self.assertEqual(merged["last30DaysCostStatus"], "partial")
+        self.assertEqual(merged["sessionCostStatus"], "partial")
 
     def test_unsupported_provider_ignores_snapshots(self):
         entry = dict(LOCAL_CLAUDE, provider="grok")
