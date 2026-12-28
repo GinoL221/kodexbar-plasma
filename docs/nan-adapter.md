@@ -89,6 +89,12 @@ Setting the Grok source to `web` in CodexBar's `config.json` does not turn the f
 | `GROK_CLI_TIMEOUT` | `10` | Timeout in seconds for `grok usage --json`. |
 | `CODEXBAR_ANTIGRAVITY_DB_LIMIT` | `500` | Threshold of Antigravity `.db` files above which `cost --provider antigravity` runs with a pruned recent-DB view. |
 
+## Remote cost summaries
+
+With [cost sync](cost-sync.md) enabled, JSON cost requests for Claude, Codex and Antigravity merge other hosts' daily rows. A successful local `daily: []` with no usage may omit summaries. With at least one valid remote day, the adapter reconstructs today's and rolling 30-day amounts. A CLI failure, missing daily list or incomplete nonempty local summary is not evidence of zero usage.
+
+`sessionCostStatus` and `last30DaysCostStatus` qualify each period independently. `costStatus` applies to a day or model. Without a marker the normal numeric contract applies. `partial` means the number is only a known subtotal; `unknown` means the price is omitted, not zero. Tokens remain available. An empty today in an otherwise populated window has zero tokens and zero cost. These markers describe merged output only; publication still disables merging.
+
 ## Verify
 
 ```sh
