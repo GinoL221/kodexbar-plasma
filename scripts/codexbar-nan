@@ -984,6 +984,7 @@ def run_antigravity_cost_with_pruned_home(real, args, capture=False):
 REMOTE_COST_PROVIDERS = ("claude", "codex", "antigravity")
 REMOTE_COST_SNAPSHOT_SCHEMA = 1
 REMOTE_COST_MAX_BYTES = 4 * 1024 * 1024
+REMOTE_COST_MAX_AMOUNT = 2**53 - 1  # JavaScript Number.MAX_SAFE_INTEGER.
 
 
 def remote_cost_dir():
@@ -1008,6 +1009,11 @@ def _is_amount(value):
         return False
 
 
+def _is_remote_amount(value):
+    """Bound other hosts' numbers so their sums stay finite for the widget."""
+    return _is_amount(value) and value <= REMOTE_COST_MAX_AMOUNT
+
+
 def load_remote_cost_snapshots(provider_id):
     """Return [(host, generatedAt, entry)] from other machines for one provider."""
     directory = remote_cost_dir()
@@ -1026,7 +1032,7 @@ def load_remote_cost_snapshots(provider_id):
                 continue
             with open(path, encoding="utf-8") as handle:
                 payload = json.load(handle)
-        except (OSError, ValueError):
+        except (OSError, ValueError, RecursionError):  # Recursion: nesting too deep.
             continue
         if not isinstance(payload, dict) or payload.get("schema") != REMOTE_COST_SNAPSHOT_SCHEMA:
             continue
@@ -1054,10 +1060,12 @@ def _add_price(target, key, price, status="costStatus"):
 
 
 def _merge_day(target, day):
+    if "totalCost" in target and target["totalCost"] is None:
+        raise TypeError("explicit null local totalCost")  # Keep the local output.
     _add_price(target, "totalCost", day.get("totalCost"))
     target["totalTokens"] = target.get("totalTokens", 0) + day["totalTokens"]
     for key in ("inputTokens", "outputTokens", "cacheReadTokens", "cacheCreationTokens"):
-        if _is_amount(day.get(key)) and _is_amount(target.get(key)):
+        if _is_remote_amount(day.get(key)) and _is_amount(target.get(key)):
             target[key] += day[key]
     models = list(target.get("modelsUsed") or [])
     used = day.get("modelsUsed")
@@ -1072,8 +1080,8 @@ def _merge_day(target, day):
     for item in incoming if isinstance(incoming, list) else []:
         if not isinstance(item, dict) or not isinstance(item.get("modelName"), str):
             continue
-        cost = item.get("cost") if _is_amount(item.get("cost")) else None
-        tokens = item.get("totalTokens") if _is_amount(item.get("totalTokens")) else 0
+        cost = item.get("cost") if _is_remote_amount(item.get("cost")) else None
+        tokens = item.get("totalTokens") if _is_remote_amount(item.get("totalTokens")) else 0
         existing = by_name.get(item["modelName"])
         if existing is None:
             existing = {"modelName": item["modelName"], "totalTokens": 0}
@@ -1144,8 +1152,8 @@ def merge_remote_cost(local_entry, remotes, today):
                 not isinstance(date, str)
                 or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", date)
                 or not (window_start <= date <= today_str)
-                or ("totalCost" in day and not _is_amount(day["totalCost"]))
-                or not _is_amount(day.get("totalTokens"))
+                or (day.get("totalCost") is not None and not _is_remote_amount(day["totalCost"]))
+                or not _is_remote_amount(day.get("totalTokens"))
             ):
                 continue
             try:

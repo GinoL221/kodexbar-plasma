@@ -95,6 +95,19 @@ With [cost sync](cost-sync.md) enabled, JSON cost requests for Claude, Codex and
 
 `sessionCostStatus` and `last30DaysCostStatus` qualify each period independently. `costStatus` applies to a day or model. Without a marker the normal numeric contract applies. `partial` means the number is only a known subtotal; `unknown` means the price is omitted, not zero. Tokens remain available. An empty today in an otherwise populated window has zero tokens and zero cost. These markers describe merged output only; publication still disables merging.
 
+Other hosts' snapshots are checked before summing. Local amounts are not bounded.
+
+| Remote value | Result |
+| --- | --- |
+| Unreadable, invalid or too deeply nested file | File skipped. |
+| Day `totalCost` absent or `null` | Tokens kept; price marked `unknown` or `partial`. |
+| Day `totalCost` or `totalTokens` negative, non-numeric, non-finite or above 2^53 − 1 (`Number.MAX_SAFE_INTEGER`); `totalTokens` absent or `null` | Day skipped. |
+| Model `cost` invalid or above the bound | Model price unknown. |
+| Model `totalTokens` invalid or above the bound | Counted as 0. |
+| Input, output or cache tokens invalid or above the bound | Not added. |
+
+An explicit `null` `totalCost` in the local output is not a remote value: if a remote row lands on that day, the local output is returned unchanged.
+
 ## Verify
 
 ```sh
