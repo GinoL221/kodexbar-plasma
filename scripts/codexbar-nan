@@ -1278,7 +1278,7 @@ def main(args):
                 entries = json.loads(raw_stdout)
             except ValueError:
                 entries = None
-            if grok_cli_fallback_allowed(args):
+            if isinstance(entries, list) and grok_cli_fallback_allowed(args):
                 apply_grok_cli_fallback(entries)
         except subprocess.TimeoutExpired:
             entries = collect_per_provider_entries(real, args)

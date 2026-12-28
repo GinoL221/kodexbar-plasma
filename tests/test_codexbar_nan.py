@@ -1242,6 +1242,16 @@ class GrokCliFallbackTest(AdapterTestCase):
         self.assertEqual(entries[0]["usage"]["accountEmail"], "auth@example.com")
         self.assertEqual(grok_calls.read_text().splitlines(), ["usage --json"])
 
+    def test_non_list_upstream_output_passes_through_without_fallback(self):
+        grok_bin, grok_calls = self.fake_grok_cli()
+        with FakeNanServer() as server:
+            for upstream in ("plain text failure", '{"error": "boom"}'):
+                with self.subTest(upstream=upstream):
+                    real = self.fake_codexbar(upstream, exit_code=3)
+                    result = self.run_adapter(["usage", "--json"], server, real, env_extra={"GROK_BIN": str(grok_bin)})
+                    self.assertEqual((result.returncode, result.stdout.strip()), (3, upstream))
+        self.assertFalse(grok_calls.exists())
+
     def run_per_provider_grok(self, real, grok_bin, env_extra=None):
         cfg_dir = self.home / ".config" / "codexbar"
         cfg_dir.mkdir(parents=True, exist_ok=True)
