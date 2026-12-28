@@ -12,6 +12,7 @@ Configuration: ~/.config/kodexbar/cost-sync.json
 `target` is any rsync destination ending in `:` or `/`.
 """
 
+import glob
 import json
 import os
 import re
@@ -20,7 +21,7 @@ import socket
 import subprocess
 import sys
 import tempfile
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 PROVIDERS = ("claude", "codex", "antigravity")
 SCHEMA = 1
@@ -90,8 +91,14 @@ def clean_day(day):
     return cleaned
 
 
+def has_antigravity_databases():
+    root = os.path.join(glob.escape(home()), ".gemini", "antigravity*")
+    paths = [path for sub in ((), ("conversations",)) for path in glob.glob(os.path.join(root, *sub, "*.db"))]
+    return any(os.path.isfile(path) for path in paths)  # glob also lists dangling links.
+
+
 def local_cost_entry(codexbar, provider):
-    """Return a whitelisted local-only cost entry, or None when unavailable."""
+    """Return (whitelisted local-only cost entry or None, whether the read was partial)."""
     env = dict(os.environ, KODEXBAR_REMOTE_COST="off")
     try:
         completed = subprocess.run(
@@ -105,9 +112,9 @@ def local_cost_entry(codexbar, provider):
         )
         entries = json.loads(completed.stdout)
     except (OSError, ValueError, subprocess.TimeoutExpired):
-        return None
+        return None, False
     if completed.returncode != 0 or not isinstance(entries, list) or len(entries) != 1:
-        return None
+        return None, False
     entry = entries[0]
     if (
         not isinstance(entry, dict)
@@ -115,9 +122,36 @@ def local_cost_entry(codexbar, provider):
         or entry.get("error") is not None
         or not isinstance(entry.get("daily"), list)
     ):
-        return None
+        return None, False
     daily = [clean_day(day) for day in entry["daily"] if isinstance(day, dict)]
-    return {"provider": provider, "daily": daily}
+    # codexbar omits Antigravity databases that change while it reads them. The
+    # flag is not reliable for other providers, nor without any database.
+    partial = (
+        provider == "antigravity"
+        and entry.get("historyCoverageIsEstablished") is False
+        and has_antigravity_databases()
+    )
+    return {"provider": provider, "daily": daily}, partial
+
+
+def keep_published_days(entry, previous):
+    """Restore days that a partial read lost or lowered; return whether any was restored."""
+    first_day = (datetime.fromisoformat(now_iso()[:10]) - timedelta(days=30)).strftime("%Y-%m-%d")
+    days = {day["date"]: day for day in entry["daily"] if isinstance(day.get("date"), str)}
+    restored = False
+    for day in previous["daily"]:
+        if not isinstance(day, dict) or not isinstance(day.get("date"), str) or day["date"] < first_day:
+            continue
+        if _tokens(day) > _tokens(days.get(day["date"], {})):
+            days[day["date"]] = day
+            restored = True
+    entry["daily"] = [days[date] for date in sorted(days)]
+    return restored
+
+
+def _tokens(day):
+    tokens = day.get("totalTokens")
+    return tokens if isinstance(tokens, (int, float)) else 0
 
 
 def last_published_path():
@@ -189,8 +223,12 @@ def main():
     previous = load_last_published()
     providers = {}
     for provider in PROVIDERS:
-        entry = local_cost_entry(codexbar, provider)
+        entry, partial = local_cost_entry(codexbar, provider)
         if entry is not None:
+            if partial and provider in previous and keep_published_days(entry, previous[provider]):
+                sys.stderr.write(
+                    "kodexbar-cost-sync: %s: local cost incomplete; keeping higher published days\n" % provider
+                )
             providers[provider] = entry
         elif provider in previous:
             providers[provider] = previous[provider]
