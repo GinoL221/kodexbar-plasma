@@ -575,7 +575,12 @@ def collect_grok_cli_entry():
 
 
 def grok_cli_fallback_allowed(args):
-    """Return False when the caller explicitly asked for a source other than the CLI."""
+    """Return False when the caller chose an account or a source other than the CLI.
+
+    The Grok CLI only reports its active login, so it cannot stand in for a selected account.
+    """
+    if any(arg.split("=", 1)[0] in ("--account", "--account-index", "--all-accounts") for arg in args):
+        return False
     return option_value(args, "--source") in (None, "auto", "cli")
 
 

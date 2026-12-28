@@ -1146,6 +1146,21 @@ class GrokCliFallbackTest(AdapterTestCase):
         self.assertEqual(json.loads(merged.stdout)[0], self.GROK_ERROR_ENTRY)
         self.assertFalse(grok_calls.exists())
 
+    def test_explicit_account_selection_is_not_replaced(self):
+        grok_bin, grok_calls = self.fake_grok_cli()
+        real = self.fake_codexbar(json.dumps([self.GROK_ERROR_ENTRY]), exit_code=1)
+        with FakeNanServer() as server:
+            for extra in (
+                ["--account", "work"], ["--account=work"], ["--account-index", "1"],
+                ["--account-index=1"], ["--all-accounts"],
+            ):
+                with self.subTest(extra=extra):
+                    args = ["usage", "--provider", "grok", "--json"] + extra
+                    result = self.run_adapter(args, server, real, env_extra={"GROK_BIN": str(grok_bin)})
+                    self.assertEqual(result.returncode, 1)
+                    self.assertEqual(json.loads(result.stdout), [self.GROK_ERROR_ENTRY])
+        self.assertFalse(grok_calls.exists())
+
     def test_auto_and_cli_sources_still_use_the_fallback(self):
         grok_bin, _ = self.fake_grok_cli()
         real = self.fake_codexbar(json.dumps([self.GROK_ERROR_ENTRY]), exit_code=1)
