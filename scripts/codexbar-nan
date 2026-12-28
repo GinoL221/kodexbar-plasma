@@ -1249,23 +1249,22 @@ def antigravity_read_is_partial(returncode, stdout):
 
 def run_antigravity_cost(real, args):
     """Run the JSON Antigravity cost, retrying partial reads a bounded number of times."""
+
+    def read():
+        pruned = run_antigravity_cost_with_pruned_home(real, args, capture=True)
+        return run_captured_forwarding_signals([real] + args) if pruned is None else pruned
+
     started = time.monotonic()
-    retries = ANTIGRAVITY_PARTIAL_RETRIES
-    while True:
-        result = run_antigravity_cost_with_pruned_home(real, args, capture=True)
-        if result is None:
-            result = run_captured_forwarding_signals([real] + args)
-        if (
-            retries <= 0
-            # The next attempt would start after the pause.
-            or time.monotonic() - started + ANTIGRAVITY_RETRY_PAUSE_SECONDS > ANTIGRAVITY_RETRY_BUDGET_SECONDS
-            or not antigravity_read_is_partial(*result)
-            # Without local databases the flag is always false.
-            or not _collect_antigravity_dbs(os.path.expanduser("~"))
-        ):
-            return result
-        retries -= 1
+    result = read()
+    for _ in range(ANTIGRAVITY_PARTIAL_RETRIES):
+        # Without local databases the flag is always false.
+        if not antigravity_read_is_partial(*result) or not _collect_antigravity_dbs(os.path.expanduser("~")):
+            break
         time.sleep(ANTIGRAVITY_RETRY_PAUSE_SECONDS)
+        if time.monotonic() - started > ANTIGRAVITY_RETRY_BUDGET_SECONDS:
+            break
+        result = read()
+    return result
 
 
 def finish_cost_with_remote(provider, stdout, returncode, remotes):

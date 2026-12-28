@@ -110,7 +110,7 @@ An explicit `null` `totalCost` in the local output is not a remote value: if a r
 
 ## Partial Antigravity reads
 
-`codexbar` skips Antigravity conversation databases that change while it reads them. It still exits `0`, with lower totals and `historyCoverageIsEstablished: false`. For JSON `cost --provider antigravity`, the adapter then runs `codexbar` again, up to two more times, and prints the last result. It does not retry when there are no local Antigravity databases, and it starts no new attempt after 10 seconds. If Antigravity keeps writing, the total can stay low until the next refresh.
+`codexbar` skips Antigravity conversation databases that change while it reads them. It still exits `0`, with lower totals and `historyCoverageIsEstablished: false`. For JSON `cost --provider antigravity`, the adapter then runs `codexbar` again, up to two more times, and prints the last result. It does not retry when there are no local Antigravity databases, and it starts no new attempt once 10 seconds have passed. If Antigravity keeps writing, the total can stay low until the next refresh.
 
 The flag is ignored for other providers: Claude and Codex also report `false` for complete histories.
 

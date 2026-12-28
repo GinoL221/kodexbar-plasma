@@ -768,32 +768,37 @@ class UsageMergeTest(AdapterTestCase):
         self.assertEqual((result.returncode, result.stdout, result.stderr), (0, partial, ""))
         self.assertEqual(len(self.real_calls()), 3)
 
-    def test_antigravity_retry_never_starts_after_the_budget(self):
+    def antigravity_read_starts(self, seconds, overrun=0.0):
+        """Start times of partial reads that take `seconds`, with pauses running `overrun` late."""
         run = runpy.run_path(str(ADAPTER))["run_antigravity_cost"]
         partial = (0, self.coverage(False, 5))
-        # Seconds each read takes -> reads started; every pause adds 0.5 s.
-        for seconds, expected in ((1, 3), (9.4, 2), (9.8, 1), (11, 1)):
-            with self.subTest(seconds=seconds):
-                clock, reads = [0.0], []
+        clock = mock.Mock(now=0.0)
+        starts = []
 
-                def read(*_args, **_kwargs):
-                    reads.append(clock[0])
-                    clock[0] += seconds
-                    return partial
+        def read(*_args, **_kwargs):
+            starts.append(clock.now)
+            clock.now += seconds
+            return partial
 
-                def pause(duration):
-                    clock[0] += duration
+        def pause(duration):
+            clock.now += duration + overrun
 
-                fake_time = mock.Mock(monotonic=lambda: clock[0], sleep=pause)
-                fakes = {
-                    "time": fake_time,
-                    "run_antigravity_cost_with_pruned_home": read,
-                    "_collect_antigravity_dbs": lambda _home: ["chat.db"],
-                }
-                with mock.patch.dict(run.__globals__, fakes):
-                    self.assertEqual(run("codexbar", []), partial)
-                self.assertEqual(len(reads), expected)
-                self.assertLessEqual(reads[-1], 10)
+        fakes = {
+            "time": mock.Mock(monotonic=lambda: clock.now, sleep=pause),
+            "run_antigravity_cost_with_pruned_home": read,
+            "_collect_antigravity_dbs": lambda _home: ["chat.db"],
+        }
+        with mock.patch.dict(run.__globals__, fakes):
+            self.assertEqual(run("codexbar", []), partial)
+        return starts
+
+    def test_antigravity_retry_never_starts_after_the_budget(self):
+        cases = (((1,), 3), ((9.4,), 2), ((9.8,), 1), ((11,), 1), ((9, 0.4), 2), ((9, 3), 1))
+        for arguments, expected in cases:
+            with self.subTest(arguments):
+                starts = self.antigravity_read_starts(*arguments)
+                self.assertEqual(len(starts), expected)
+                self.assertLessEqual(starts[-1], 10)
 
     def test_reads_that_are_not_partial_antigravity_run_once(self):
         json_args = ["cost", "--provider", "antigravity", "--format", "json", "--json-only"]
