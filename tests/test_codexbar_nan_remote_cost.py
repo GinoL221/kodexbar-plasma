@@ -111,6 +111,51 @@ class RemoteCostMergeTest(AdapterTestCase):
         self.assertEqual((result.returncode, result.stderr), (0, ""))
         return json.loads(result.stdout)[0]
 
+    def merged_with_bad_host(self, bad_day):
+        self.write_snapshot("bad.json", snapshot("bad", {"codex": {"daily": [bad_day]}}))
+        return self.merged("codex", [REMOTE_CLAUDE["daily"][-1]])
+
+    def test_malformed_optional_arrays_keep_tokens_and_other_hosts(self):
+        for key, value in (("modelBreakdowns", 5), ("modelsUsed", True)):
+            with self.subTest(key=key):
+                result = self.merged_with_bad_host(
+                    {"date": "2026-11-04", "totalTokens": 7, "totalCost": 0.5, key: value})
+                self.assertEqual((result["sessionTokens"], result["sessionCostUSD"]), (607, 1.5))
+                self.assertEqual(result["daily"][0]["totalTokens"], 607)
+                self.assertEqual(result["daily"][0]["modelsUsed"],
+                                 REMOTE_CLAUDE["daily"][-1]["modelsUsed"])
+
+    def test_overflowing_remote_numbers_are_rejected_per_value(self):
+        day = {"date": "2026-11-04", "totalTokens": 7, "totalCost": 0.5}
+        for key in ("totalTokens", "totalCost"):
+            with self.subTest(key=key):
+                result = self.merged_with_bad_host(dict(day, **{key: 10 ** 400}))
+                self.assertEqual((result["sessionTokens"], result["sessionCostUSD"]), (600, 1.0))
+        huge = {"modelName": "huge", "totalTokens": 10 ** 400, "cost": 10 ** 400}
+        result = self.merged_with_bad_host(dict(day, modelBreakdowns=[huge]))
+        self.assertEqual(result["sessionTokens"], 607)
+        self.assertIn({"modelName": "huge", "totalTokens": 0, "costStatus": "unknown"},
+                      result["daily"][0]["modelBreakdowns"])
+
+    def test_null_local_model_cost_is_unknown_not_zero(self):
+        models = [{"modelName": name, "cost": None, "totalTokens": 5}
+                  for name in ("claude-opus-5-5", "local-only")]
+        models.append({"modelName": "free", "cost": 0, "totalTokens": 5})
+        day = {"date": "2026-11-04", "totalCost": 1.5, "totalTokens": 15, "modelBreakdowns": models}
+        self.write_snapshot("desktop.json", snapshot("desktop", {"claude": REMOTE_CLAUDE}))
+
+        result = self.run_cost("claude", [dict(LOCAL_CLAUDE, daily=[day])])
+
+        merged = json.loads(result.stdout)[0]
+        self.assertIn("remoteCostSources", merged)
+        breakdowns = {item["modelName"]: item for item in merged["daily"][-1]["modelBreakdowns"]}
+        self.assertEqual(breakdowns["claude-opus-5-5"],
+                         {"modelName": "claude-opus-5-5", "cost": 0.75, "costStatus": "partial",
+                          "totalTokens": 505})
+        self.assertEqual(breakdowns["local-only"],
+                         {"modelName": "local-only", "costStatus": "unknown", "totalTokens": 5})
+        self.assertEqual(breakdowns["free"], {"modelName": "free", "cost": 0, "totalTokens": 5})
+
     def test_missing_summaries_with_22_remote_days(self):
         days = [{"date": f"2026-10-{i:02}", "totalTokens": 100, "totalCost": 0.25}
                 for i in range(6, 27)] + [REMOTE_CLAUDE["daily"][-1]]

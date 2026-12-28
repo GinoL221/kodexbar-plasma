@@ -1002,7 +1002,10 @@ def remote_cost_enabled():
 
 
 def _is_amount(value):
-    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) and value >= 0
+    try:
+        return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) and value >= 0
+    except OverflowError:  # An integer too large for a float.
+        return False
 
 
 def load_remote_cost_snapshots(provider_id):
@@ -1057,14 +1060,16 @@ def _merge_day(target, day):
         if _is_amount(day.get(key)) and _is_amount(target.get(key)):
             target[key] += day[key]
     models = list(target.get("modelsUsed") or [])
-    for model in day.get("modelsUsed") or []:
+    used = day.get("modelsUsed")
+    for model in used if isinstance(used, list) else []:
         if isinstance(model, str) and model not in models:
             models.append(model)
     if models:
         target["modelsUsed"] = models
     breakdowns = [dict(item) for item in target.get("modelBreakdowns") or [] if isinstance(item, dict)]
     by_name = {item.get("modelName"): item for item in breakdowns}
-    for item in day.get("modelBreakdowns") or []:
+    incoming = day.get("modelBreakdowns")
+    for item in incoming if isinstance(incoming, list) else []:
         if not isinstance(item, dict) or not isinstance(item.get("modelName"), str):
             continue
         cost = item.get("cost") if _is_amount(item.get("cost")) else None
@@ -1123,7 +1128,8 @@ def merge_remote_cost(local_entry, remotes, today):
         if "modelBreakdowns" in day:
             target["modelBreakdowns"] = [dict(item) for item in day["modelBreakdowns"] or []]
         for item in target.get("modelBreakdowns", []):
-            if "cost" not in item:
+            if item.get("cost") is None:
+                item.pop("cost", None)
                 item["costStatus"] = "unknown"
         days[day["date"]] = target
     accepted = False
