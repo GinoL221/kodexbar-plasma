@@ -10,9 +10,10 @@ One provider, **NaN Cloud**, with one bar per model. Bars are labeled with the m
 
 | Behavior | Detail |
 | --- | --- |
-| Other commands | `--version`, text output, and any `--provider` other than `all`/`nan` for `usage` (or other than `nan` / oversized `antigravity` histories for `cost`) are passed to the real `codexbar` untouched. |
+| Other commands | `--version`, text output, and any `--provider` other than `all`/`nan`/`grok` for `usage` (or other than `nan` / oversized `antigravity` histories for `cost`) are passed to the real `codexbar` untouched. |
 | Cost breakdown | `cost --provider nan --json` aggregates 30 days of `GET /v1/usage` rows and estimates USD equivalence via built-in model list pricing (`source: "local"`). For `cost --provider antigravity`, when local Antigravity conversation `.db` files reach CodexBar's 500-database discovery cap, the adapter runs the real `codexbar` against an ephemeral `HOME` symlinking only recent databases (last 45 days, capped below 500) so cost history stays available without touching user files. |
-| Exit code | The real CLI's exit code is preserved. With `--provider nan` the adapter exits `1` when the NaN request fails. |
+| Grok fallback | When `codexbar` returns an error for Grok in JSON `usage`, the adapter tries the Grok CLI instead. See [Grok fallback](#grok-fallback). |
+| Exit code | The real CLI's exit code is preserved, except that `--provider grok` exits `0` when the Grok fallback succeeds. With `--provider nan` the adapter exits `1` when the NaN request fails. |
 | Failure isolation | Any NaN problem (missing key, HTTP error, timeout, bad config) becomes an `error` entry for `nan`; the other providers still render. |
 | Secrets | The key is sent only as a bearer header and is never printed. |
 
@@ -64,6 +65,18 @@ Defaults match the **Gentle** plan (DeepSeek V4 Flash 1,000M tokens, GLM 5.3 Fla
 - The period runs from the most recent renewal to the next one; only usage inside it is counted. The exact renewal time of day is not exposed by the API, so midnight UTC is assumed.
 - Models returned by the API but absent from this file are ignored.
 
+## Grok fallback
+
+Grok Build CLI 2.x stores its session in a format that some `codexbar` builds cannot read, so Grok fails even though you are signed in. For JSON `usage` requests, the adapter then runs `grok usage --json` once and replaces the failed entry with its result (`source: "cli"`).
+
+- **When it runs:** only after `codexbar` returned an error or timed out for Grok. Working entries never trigger it.
+- **When it does not:** with `--source web`, `oauth` or `api`, or with `--account`, `--account-index` or `--all-accounts`. The Grok CLI only reports its active login, so it cannot stand in for another account.
+- **If it fails:** the original `codexbar` error is kept, with no extra message.
+- **Account email:** read from `~/.grok/auth.json`, then from `grok whoami` if the file has none. A working Grok entry without an email is completed from the file only.
+- **Discovery:** `GROK_BIN`, then `grok` on `PATH`, then `~/.local/bin/grok`, `/usr/local/bin/grok`, `/usr/bin/grok`. Set `GROK_BIN` to an empty value to turn the fallback off.
+
+Setting the Grok source to `web` in CodexBar's `config.json` does not turn the fallback off; only the `--source` option does.
+
 ## Environment knobs
 
 | Variable | Default | Purpose |
@@ -72,6 +85,8 @@ Defaults match the **Gentle** plan (DeepSeek V4 Flash 1,000M tokens, GLM 5.3 Fla
 | `NAN_API_BASE_URL` | `https://api.nan.builders` | API origin (used by the tests). |
 | `NAN_TIMEOUT` | `8` | Request timeout in seconds. |
 | `NAN_NOW` | current time | Fixed UTC time `YYYY-MM-DDTHH:MM:SSZ` (used by the tests). |
+| `GROK_BIN` | discovered | Path to the Grok CLI; an empty value disables the fallback. |
+| `GROK_CLI_TIMEOUT` | `10` | Timeout in seconds for `grok usage --json`. |
 | `CODEXBAR_ANTIGRAVITY_DB_LIMIT` | `500` | Threshold of Antigravity `.db` files above which `cost --provider antigravity` runs with a pruned recent-DB view. |
 
 ## Verify
