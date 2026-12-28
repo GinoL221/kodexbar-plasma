@@ -574,6 +574,11 @@ def collect_grok_cli_entry():
     return entry
 
 
+def grok_cli_fallback_allowed(args):
+    """Return False when the caller explicitly asked for a source other than the CLI."""
+    return option_value(args, "--source") in (None, "auto", "cli")
+
+
 def apply_grok_cli_fallback(entries):
     """Replace failing Grok entries with `grok usage --json` output when available."""
     if not isinstance(entries, list):
@@ -787,7 +792,7 @@ def collect_per_provider_entries(real, args):
             )
             parsed = json.loads(raw_out)
             if isinstance(parsed, list):
-                if pid == "grok":
+                if pid == "grok" and grok_cli_fallback_allowed(args):
                     apply_grok_cli_fallback(parsed)
                 results_by_provider[pid] = parsed
                 return
@@ -1213,7 +1218,13 @@ def main(args):
     if bool(args) and args[0] == "usage" and provider in (None, "all", "claude"):
         maybe_refresh_claude_oauth()
 
-    if bool(args) and args[0] == "usage" and wants_json(args) and provider == "grok":
+    if (
+        bool(args)
+        and args[0] == "usage"
+        and wants_json(args)
+        and provider == "grok"
+        and grok_cli_fallback_allowed(args)
+    ):
         returncode, stdout = run_captured_forwarding_signals([real] + args)
         try:
             entries = json.loads(stdout)
@@ -1222,8 +1233,10 @@ def main(args):
         if isinstance(entries, list):
             if apply_grok_cli_fallback(entries) or returncode == 0:
                 enrich_provider_emails(entries)
-                print(json.dumps(entries))
-                return 0
+                # Keep upstream bytes unless the fallback or the email lookup changed something.
+                if entries != json.loads(stdout):
+                    print(json.dumps(entries, indent=2 if "--pretty" in args else None))
+                    return 0
         sys.stdout.write(stdout)
         return returncode
 
@@ -1266,7 +1279,8 @@ def main(args):
     if not isinstance(entries, list):
         sys.stdout.write(raw_stdout)
         return returncode
-    apply_grok_cli_fallback(entries)
+    if grok_cli_fallback_allowed(args):
+        apply_grok_cli_fallback(entries)
     sanitize_logged_out_providers(entries)
     enrich_provider_emails(entries)
     entries.append(holder["entry"])

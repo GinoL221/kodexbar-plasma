@@ -1127,6 +1127,67 @@ class GrokCliFallbackTest(AdapterTestCase):
             self.assertEqual(res.returncode, 1)
             self.assertEqual(json.loads(res.stdout), [self.GROK_ERROR_ENTRY])
 
+    def test_explicit_non_cli_source_failure_is_not_replaced(self):
+        grok_bin, grok_calls = self.fake_grok_cli()
+        upstream = json.dumps([self.GROK_ERROR_ENTRY], indent=2)
+        real = self.fake_codexbar(upstream, exit_code=1)
+        with FakeNanServer() as server:
+            for source_args in (
+                ["--source", "web"], ["--source=web"], ["--source", "oauth"], ["--source", "api"],
+            ):
+                with self.subTest(source=source_args):
+                    args = ["usage", "--provider", "grok", "--json"] + source_args
+                    result = self.run_adapter(args, server, real, env_extra={"GROK_BIN": str(grok_bin)})
+                    self.assertEqual(result.returncode, 1)
+                    self.assertEqual(result.stdout.rstrip("\n"), upstream)
+            merged = self.run_adapter(
+                ["usage", "--json", "--source", "web"], server, real, env_extra={"GROK_BIN": str(grok_bin)}
+            )
+        self.assertEqual(json.loads(merged.stdout)[0], self.GROK_ERROR_ENTRY)
+        self.assertFalse(grok_calls.exists())
+
+    def test_auto_and_cli_sources_still_use_the_fallback(self):
+        grok_bin, _ = self.fake_grok_cli()
+        real = self.fake_codexbar(json.dumps([self.GROK_ERROR_ENTRY]), exit_code=1)
+        with FakeNanServer() as server:
+            for source in ("auto", "cli"):
+                with self.subTest(source=source):
+                    args = ["usage", "--provider", "grok", "--json", "--source", source]
+                    result = self.run_adapter(args, server, real, env_extra={"GROK_BIN": str(grok_bin)})
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(json.loads(result.stdout)[0]["source"], "cli")
+
+    def test_successful_grok_only_output_passes_through_unchanged(self):
+        grok_bin, grok_calls = self.fake_grok_cli()
+        upstream_grok = {"provider": "grok", "source": "grok-web", "usage": {"loginMethod": "Básico"}}
+        upstream = json.dumps([upstream_grok], indent=2, ensure_ascii=False)
+        real = self.fake_codexbar(upstream)
+        with FakeNanServer() as server:
+            result = self.run_adapter(
+                ["usage", "--provider", "grok", "--json", "--pretty"],
+                server,
+                real,
+                env_extra={"GROK_BIN": str(grok_bin)},
+            )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.rstrip("\n"), upstream)
+        self.assertFalse(grok_calls.exists())
+
+    def test_pretty_is_honored_when_the_fallback_rewrites_output(self):
+        grok_bin, _ = self.fake_grok_cli()
+        real = self.fake_codexbar(json.dumps([self.GROK_ERROR_ENTRY]), exit_code=1)
+        with FakeNanServer() as server:
+            result = self.run_adapter(
+                ["usage", "--provider", "grok", "--json", "--pretty"],
+                server,
+                real,
+                env_extra={"GROK_BIN": str(grok_bin)},
+            )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        entries = json.loads(result.stdout)
+        self.assertEqual(entries[0]["source"], "cli")
+        self.assertEqual(result.stdout, json.dumps(entries, indent=2) + "\n")
+
     def test_period_mapping_and_auth_json_email_skip_whoami(self):
         from datetime import UTC, datetime
 
