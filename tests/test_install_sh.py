@@ -9,7 +9,6 @@ import tempfile
 import unittest
 from pathlib import Path
 
-
 ROOT = Path(__file__).resolve().parents[1]
 INSTALL_SH = ROOT / "install.sh"
 
@@ -120,6 +119,11 @@ class InstallShPreflightTest(unittest.TestCase):
                     (units / name).read_text(encoding="utf-8"),
                     (ROOT / "deploy" / "cost-sync" / name).read_text(encoding="utf-8"),
                 )
+            timer = (units / "kodexbar-cost-sync.timer").read_text(encoding="utf-8").splitlines()
+            self.assertIn("OnCalendar=*:0/15", timer)
+            self.assertIn("RandomizedDelaySec=60", timer)
+            self.assertIn("Persistent=true", timer)
+            self.assertFalse(any(line.startswith(("OnBootSec=", "OnUnitActiveSec=")) for line in timer))
             calls = systemctl_calls.read_text().splitlines() if systemctl_calls.exists() else []
             self.assertEqual([call for call in calls if "enable" in call or "start" in call], [])
             self.assertIn("systemctl --user enable --now kodexbar-cost-sync.timer", proc.stdout)
