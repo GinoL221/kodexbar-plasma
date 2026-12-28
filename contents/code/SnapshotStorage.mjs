@@ -3,6 +3,8 @@
 // Pure helper: takes the LocalStorage module reference from callers and
 // degrades cleanly if the database is inaccessible, empty, or unparseable.
 
+import { validPrice } from "./CostModel.mjs"
+
 export var DEFAULT_DB_NAME = "KodexBar"
 export var DB_VERSION = "1.0"
 export var DB_DESCRIPTION = "KodexBar Plasma Snapshot Storage"
@@ -190,9 +192,9 @@ export function isValidCostRecord(record, expectedProvider) {
         && typeof record === "object"
         && !Array.isArray(record)
         && record.provider === expectedProvider
-        && isFiniteNonNegative(record.sessionCostUSD)
+        && validPrice(record.sessionCostUSD, record.sessionCostStatus)
         && isFiniteNonNegative(record.sessionTokens)
-        && isFiniteNonNegative(record.last30DaysCostUSD)
+        && validPrice(record.last30DaysCostUSD, record.last30DaysCostStatus)
         && isFiniteNonNegative(record.last30DaysTokens)
 }
 

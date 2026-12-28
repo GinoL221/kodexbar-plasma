@@ -1,3 +1,5 @@
+import { isSupportedProvider } from "./CostRequestPolicy.mjs"
+
 export function isFiniteNonNegative(value) {
     return typeof value === "number" && isFinite(value) && value >= 0
 }
@@ -16,11 +18,21 @@ export function singleEntry(payload) {
     return null
 }
 
+export function validPrice(value, status) {
+    if (status === "unknown") return value === undefined || value === null
+    return (status === undefined || status === "partial") && isFiniteNonNegative(value)
+}
+
+export function formatPrice(value, status) {
+    if (status === "unknown" || !isFiniteNonNegative(value)) return "—"
+    return (status === "partial" ? "≥ " : "") + "$" + formatUsd(value)
+}
+
 export function validDailyEntry(day) {
     return day && typeof day === "object" && !(day instanceof Array)
         && typeof day.date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(day.date)
         && (day.totalCost !== undefined || day.totalTokens !== undefined)
-        && (day.totalCost === undefined || isFiniteNonNegative(day.totalCost))
+        && ((day.totalCost === undefined && day.costStatus === undefined) || validPrice(day.totalCost, day.costStatus))
         && (day.totalTokens === undefined || isFiniteNonNegative(day.totalTokens))
 }
 
@@ -32,18 +44,22 @@ export function normalizeDaily(daily) {
     for (var i = 0; i < daily.length; ++i) {
         var day = daily[i]
         if (validDailyEntry(day)) {
-            result.push({ date: day.date,
-                          totalCost: day.totalCost === undefined ? 0 : day.totalCost,
-                          totalTokens: day.totalTokens === undefined ? 0 : day.totalTokens })
+            var row = { date: day.date, totalCost: day.totalCost === undefined ? 0 : day.totalCost,
+                        totalTokens: day.totalTokens === undefined ? 0 : day.totalTokens }
+            if (day.costStatus) {
+                row.costStatus = day.costStatus
+                if (day.costStatus === "unknown") row.totalCost = null
+            }
+            result.push(row)
         }
     }
     result.sort(function(a, b) { return a.date < b.date ? -1 : (a.date > b.date ? 1 : 0) })
     return result.slice(-30)
 }
 
-export function extractPrimaryModel(daily) {
+function modelTotals(daily) {
     if (!(daily instanceof Array)) {
-        return ""
+        return []
     }
     var totals = Object.create(null)
     var names = []
@@ -62,30 +78,44 @@ export function extractPrimaryModel(daily) {
             }
             var name = model.modelName
             if (!totals[name]) {
-                totals[name] = { cost: 0, tokens: 0 }
+                totals[name] = { modelName: name, cost: null, totalTokens: 0 }
                 names.push(name)
             }
-            totals[name].cost += model.cost === undefined ? 0 : model.cost
-            totals[name].tokens += model.totalTokens === undefined ? 0 : model.totalTokens
+            var summary = totals[name]
+            if (model.costStatus) summary.markedIncomplete = true
+            if (model.cost !== undefined) summary.cost = (summary.cost || 0) + model.cost
+            if (summary.costStatus || model.costStatus || model.cost === undefined)
+                summary.costStatus = summary.cost === null ? "unknown" : "partial"
+            summary.totalTokens += model.totalTokens === undefined ? 0 : model.totalTokens
         }
     }
-    var best = ""
-    for (var k = 0; k < names.length; ++k) {
-        var candidate = names[k]
-        if (!best || totals[candidate].cost > totals[best].cost
-            || (totals[candidate].cost === totals[best].cost && totals[candidate].tokens > totals[best].tokens)) {
+    return names.map(function(name) { return totals[name] })
+}
+
+function primaryModel(models) {
+    var best = null
+    // Only explicit (remote) markers switch to tokens; an unmarked missing
+    // local price keeps cost-first ranking.
+    var byTokens = models.some(function(model) { return !!model.markedIncomplete })
+    for (var i = 0; i < models.length; ++i) {
+        var candidate = models[i]
+        if (!best || (!byTokens && (candidate.cost || 0) > (best.cost || 0))
+            || ((byTokens || (candidate.cost || 0) === (best.cost || 0)) && candidate.totalTokens > best.totalTokens)) {
             best = candidate
         }
     }
-    return best
+    return best ? best.modelName : ""
+}
+
+export function extractPrimaryModel(daily) {
+    return primaryModel(modelTotals(daily))
 }
 
 // Normalizes exactly one `cost --provider {provider} --format json --json-only`
 // response for the given expected provider. Returns a copied, validated
 // snapshot on success, or null when the payload is empty, malformed,
 // unsupported (error-shaped), for a different provider, or carries any
-// non-finite/negative numeric field. All four numeric fields must be valid
-// or the whole result is discarded — never a partial render.
+// non-finite/negative numeric field. Only explicit unknown prices may be absent.
 export function normalize(payload, expectedProvider) {
     if (typeof expectedProvider !== "string" || expectedProvider.length === 0) {
         return null
@@ -107,22 +137,26 @@ export function normalize(payload, expectedProvider) {
     var last30DaysCostUSD = rawValue(entry, "last30DaysCostUSD")
     var last30DaysTokens = rawValue(entry, "last30DaysTokens")
 
-    if (!isFiniteNonNegative(sessionCostUSD)
+    if (!validPrice(entry.sessionCostUSD, entry.sessionCostStatus)
         || !isFiniteNonNegative(sessionTokens)
-        || !isFiniteNonNegative(last30DaysCostUSD)
+        || !validPrice(entry.last30DaysCostUSD, entry.last30DaysCostStatus)
         || !isFiniteNonNegative(last30DaysTokens)) {
         return null
     }
 
+    var models = modelTotals(entry.daily)
     return {
         provider: entry.provider,
+        sessionCostStatus: entry.sessionCostStatus,
+        last30DaysCostStatus: entry.last30DaysCostStatus,
         source: rawValue(entry, "source"),
         sessionCostUSD: sessionCostUSD,
         sessionTokens: sessionTokens,
         last30DaysCostUSD: last30DaysCostUSD,
         last30DaysTokens: last30DaysTokens,
         daily: normalizeDaily(entry.daily),
-        primaryModel: extractPrimaryModel(entry.daily)
+        models: models,
+        primaryModel: primaryModel(models)
     }
 }
 
@@ -194,6 +228,10 @@ export function formatDailyTooltip(entry, isSpanish) {
     }
     var hasCost = isFiniteNonNegative(entry.totalCost) && entry.totalCost > 0
     var hasTokens = isFiniteNonNegative(entry.totalTokens) && entry.totalTokens > 0
+    if (entry.costStatus) {
+        return dateLabel + ": " + formatPrice(entry.totalCost, entry.costStatus)
+            + (hasTokens ? " · " + formatTokensAbbreviated(entry.totalTokens) + " tokens" : "")
+    }
     if (hasCost && hasTokens) {
         return dateLabel + ": $" + formatUsd(entry.totalCost) + " · " + formatTokensAbbreviated(entry.totalTokens) + " tokens"
     }
@@ -212,41 +250,42 @@ export function summarizeSnapshots(visibleProviders, snapshotLookup) {
     }
     var seen = Object.create(null)
     var count = 0
-    var sessionCostUSD = 0
-    var sessionTokens = 0
-    var last30DaysCostUSD = 0
-    var last30DaysTokens = 0
+    var result = { sessionTokens: 0, last30DaysTokens: 0, sessionCostUSD: null, last30DaysCostUSD: null }
+    var missing = false
 
     for (var i = 0; i < visibleProviders.length; ++i) {
         var entry = visibleProviders[i]
         var provider = entry && typeof entry.provider === "string" ? entry.provider : ""
-        if (provider.length === 0 || seen[provider]) {
+        if (!isSupportedProvider(provider) || seen[provider]) {
             continue
         }
         seen[provider] = true
         var snap = snapshotLookup(provider)
         if (!snap || typeof snap !== "object"
-            || !isFiniteNonNegative(snap.sessionCostUSD)
+            || !validPrice(snap.sessionCostUSD, snap.sessionCostStatus)
             || !isFiniteNonNegative(snap.sessionTokens)
-            || !isFiniteNonNegative(snap.last30DaysCostUSD)
+            || !validPrice(snap.last30DaysCostUSD, snap.last30DaysCostStatus)
             || !isFiniteNonNegative(snap.last30DaysTokens)) {
+            missing = true
             continue
         }
         count += 1
-        sessionCostUSD += snap.sessionCostUSD
-        sessionTokens += snap.sessionTokens
-        last30DaysCostUSD += snap.last30DaysCostUSD
-        last30DaysTokens += snap.last30DaysTokens
+        addPeriod(result, snap, "session")
+        addPeriod(result, snap, "last30Days")
     }
+    if (count === 0) return null
+    result.count = count
+    for (var period of ["session", "last30Days"]) {
+        if (result[period + "CostUSD"] === null) result[period + "CostStatus"] = "unknown"
+        else if (missing) result[period + "CostStatus"] = "partial"
+    }
+    return result
+}
 
-    if (count === 0) {
-        return null
-    }
-    return {
-        count: count,
-        sessionCostUSD: sessionCostUSD,
-        sessionTokens: sessionTokens,
-        last30DaysCostUSD: last30DaysCostUSD,
-        last30DaysTokens: last30DaysTokens
-    }
+function addPeriod(result, snap, period) {
+    var price = period + "CostUSD"
+    var status = period + "CostStatus"
+    result[period + "Tokens"] += snap[period + "Tokens"]
+    if (isFiniteNonNegative(snap[price])) result[price] = (result[price] || 0) + snap[price]
+    if (snap[status]) result[status] = "partial"
 }

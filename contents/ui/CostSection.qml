@@ -2,6 +2,7 @@ pragma ComponentBehavior: Bound
 
 import QtQuick
 import QtQuick.Layouts
+import QtQuick.Controls as QQC2
 import org.kde.kirigami as Kirigami
 import org.kde.plasma.components as PlasmaComponents
 
@@ -71,7 +72,7 @@ ColumnLayout {
                 id: costSessionLabel
                 objectName: "costSessionLabel"
                 visible: root.hasSnapshot
-                text: root.hasSnapshot ? "$" + root.formatUsd(root.snapshot.sessionCostUSD) : ""
+                text: root.hasSnapshot ? CostModel.formatPrice(root.snapshot.sessionCostUSD, root.snapshot.sessionCostStatus) : ""
                 font.weight: Font.Bold
                 font.pointSize: Kirigami.Theme.defaultFont.pointSize
                 wrapMode: Text.WordWrap
@@ -98,7 +99,7 @@ ColumnLayout {
                 id: costLast30DaysLabel
                 objectName: "costLast30DaysLabel"
                 visible: root.hasSnapshot
-                text: root.hasSnapshot ? "$" + root.formatUsd(root.snapshot.last30DaysCostUSD) : ""
+                text: root.hasSnapshot ? CostModel.formatPrice(root.snapshot.last30DaysCostUSD, root.snapshot.last30DaysCostStatus) : ""
                 font.weight: Font.Bold
                 font.pointSize: Kirigami.Theme.defaultFont.pointSize
                 wrapMode: Text.WordWrap
@@ -174,6 +175,18 @@ ColumnLayout {
 
     PlasmaComponents.Label {
         id: costPrimaryModelLabel
+        readonly property string breakdown: root.hasSnapshot && Array.isArray(root.snapshot.models)
+            ? root.snapshot.models.map(function(model) {
+                return model.modelName + ": " + CostModel.formatPrice(model.cost, model.costStatus)
+                    + " · " + CostModel.formatTokensAbbreviated(model.totalTokens)
+            }).join("\n") : ""
+        textFormat: Text.PlainText
+        Accessible.description: costPrimaryModelLabel.breakdown
+        activeFocusOnTab: costPrimaryModelLabel.breakdown.length > 0
+        QQC2.ToolTip.visible: costPrimaryModelLabel.breakdown.length > 0
+            && (modelHover.hovered || costPrimaryModelLabel.activeFocus)
+        QQC2.ToolTip.text: costPrimaryModelLabel.breakdown.replace(/&/g, "&amp;").replace(/</g, "&lt;")
+        HoverHandler { id: modelHover }
         objectName: "costPrimaryModelLabel"
         visible: root.hasSnapshot && root.primaryModelText.length > 0
         text: visible

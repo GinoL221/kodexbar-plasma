@@ -76,6 +76,10 @@ Item {
         assert(todayLabel.text.indexOf("Hoy:") !== -1, "must localize today prefix to Spanish")
         assert(monthlyLabel.text.indexOf("30 días:") !== -1, "must localize 30 days prefix to Spanish")
 
+        summaryWidget.summaryData = { count: 1, sessionCostUSD: null, sessionCostStatus: "unknown",
+            sessionTokens: 8, last30DaysCostUSD: 2, last30DaysCostStatus: "partial", last30DaysTokens: 12 }
+        assert(todayLabel.text === "Hoy: — (8)", "unknown must not render as zero")
+        assert(monthlyLabel.text === "30 días: ≥ $2,00 (12)", "known subtotal must be qualified")
         Qt.exit(assertionFailed ? 1 : 0)
     }
 }
