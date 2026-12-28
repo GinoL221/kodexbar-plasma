@@ -4,6 +4,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import shutil
 import stat
 import subprocess
 import tempfile
@@ -719,6 +720,71 @@ class UsageMergeTest(AdapterTestCase):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("db")
         os.utime(path, (epoch, epoch))
+
+    def run_antigravity_sequence(self, outputs, provider="antigravity", with_db=True, args=None, exit_code=0):
+        """Each codexbar call prints the next output; the last one repeats."""
+        if with_db:
+            self._touch_with_mtime(
+                self.home / ".gemini" / "antigravity-cli" / "conversations" / "chat.db", 1793793600
+            )
+        base = Path(self.tmp.name)
+        for index, output in enumerate(outputs, 1):
+            (base / f"out-{index}").write_text(output)
+        script = base / "codexbar"
+        script.write_text(
+            "#!/bin/sh\n"
+            f'echo "$@" >> "{self.calls}"\n'
+            f'n=$(wc -l < "{self.calls}")\n'
+            f'[ "$n" -gt {len(outputs)} ] && n={len(outputs)}\n'
+            f'cat "{base}/out-$n"\n'
+            f"exit {exit_code}\n"
+        )
+        script.chmod(script.stat().st_mode | stat.S_IXUSR)
+        with FakeNanServer() as server:
+            return self.run_adapter(
+                args or ["cost", "--provider", provider, "--format", "json", "--json-only"], server, script
+            )
+
+    @staticmethod
+    def coverage(established, tokens, provider="antigravity"):
+        return json.dumps(
+            [{"provider": provider, "last30DaysTokens": tokens, "daily": [], "historyCoverageIsEstablished": established}]
+        )
+
+    def test_antigravity_partial_read_is_retried_until_complete(self):
+        complete = self.coverage(True, 900)
+        for partials in (1, 2):
+            with self.subTest(partials=partials):
+                self.calls.unlink(missing_ok=True)
+                result = self.run_antigravity_sequence([self.coverage(False, 5)] * partials + [complete])
+                self.assertEqual((result.returncode, result.stdout, result.stderr), (0, complete, ""))
+                self.assertEqual(len(self.real_calls()), partials + 1)
+
+    def test_antigravity_partial_read_gives_up_after_two_retries(self):
+        partial = self.coverage(False, 5)
+        result = self.run_antigravity_sequence([partial])
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (0, partial, ""))
+        self.assertEqual(len(self.real_calls()), 3)
+
+    def test_reads_that_are_not_partial_antigravity_run_once(self):
+        json_args = ["cost", "--provider", "antigravity", "--format", "json", "--json-only"]
+        cases = {
+            "complete": {"outputs": [self.coverage(True, 9)]},
+            "flag absent": {"outputs": ['[{"provider": "antigravity", "daily": []}]']},
+            "no local history": {"outputs": [self.coverage(False, 0)], "with_db": False},
+            "claude": {"outputs": [self.coverage(False, 9, "claude")], "provider": "claude"},
+            "failure": {"outputs": [self.coverage(False, 9)], "exit_code": 3},
+            "not json": {"outputs": ["oops"]},
+            "text format": {"outputs": ["plain"], "args": json_args[:3]},
+        }
+        for name, case in cases.items():
+            with self.subTest(name):
+                self.calls.unlink(missing_ok=True)
+                shutil.rmtree(self.home / ".gemini", ignore_errors=True)
+                result = self.run_antigravity_sequence(**case)
+                self.assertEqual(result.stdout, case["outputs"][0])
+                self.assertEqual(result.returncode, case.get("exit_code", 0))
+                self.assertEqual(len(self.real_calls()), 1)
 
     def test_cost_provider_antigravity_under_db_limit_passes_through_original_home(self):
         # 2026-11-04T12:00:00Z = 1793793600

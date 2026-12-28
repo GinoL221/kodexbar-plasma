@@ -179,6 +179,51 @@ class CostSyncTest(unittest.TestCase):
         self.assertEqual(stat.S_IMODE(last.stat().st_mode), 0o600)
         self.assertEqual(json.loads(last.read_text())["providers"], first_published["providers"])
 
+    def publish_antigravity(self, days, established):
+        daily = [{"date": date, "totalTokens": tokens} for date, tokens in days.items()]
+        entry = {"provider": "antigravity", "daily": daily, "historyCoverageIsEstablished": established}
+        self.fake_codexbar({"antigravity": (json.dumps([entry]), 0)})
+        result = self.run_sync()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        published = json.loads((self.remote / "notebook.json").read_text())["providers"]["antigravity"]
+        self.assertEqual(set(published), {"provider", "daily"})
+        return {day["date"]: day["totalTokens"] for day in published["daily"]}, "incomplete" in result.stderr
+
+    def test_partial_antigravity_read_never_lowers_published_days(self):
+        self.configure()
+        first = {"2026-11-02": 50, "2026-11-03": 70}
+        self.assertEqual(self.publish_antigravity(first, True), (first, False))
+        # Lost day kept, lower day kept, higher and new days published.
+        self.assertEqual(
+            self.publish_antigravity({"2026-11-03": 10, "2026-11-04": 5}, False),
+            ({"2026-11-02": 50, "2026-11-03": 70, "2026-11-04": 5}, True),
+        )
+        self.assertEqual(
+            self.publish_antigravity({"2026-11-02": 50, "2026-11-03": 80, "2026-11-04": 9}, False),
+            ({"2026-11-02": 50, "2026-11-03": 80, "2026-11-04": 9}, False),
+        )
+        # A complete read is authoritative, even when it is lower.
+        self.assertEqual(self.publish_antigravity({"2026-11-04": 1}, True), ({"2026-11-04": 1}, False))
+
+    def test_partial_antigravity_read_drops_published_days_outside_the_window(self):
+        self.configure()
+        self.publish_antigravity({"2026-09-01": 5, "2026-10-06": 6}, True)
+        self.assertEqual(self.publish_antigravity({}, False), ({"2026-10-06": 6}, True))
+
+    def test_partial_antigravity_read_without_history_is_published(self):
+        self.configure()
+        self.assertEqual(self.publish_antigravity({"2026-11-04": 5}, False), ({"2026-11-04": 5}, False))
+
+    def test_coverage_flag_is_ignored_for_other_providers(self):
+        self.configure()
+        self.fake_codexbar({"claude": (json.dumps([CLAUDE_COST]), 0)})
+        self.run_sync()
+        lower = {"provider": "claude", "daily": [], "historyCoverageIsEstablished": False}
+        self.fake_codexbar({"claude": (json.dumps([lower]), 0)})
+        self.run_sync()
+        published = json.loads((self.remote / "notebook.json").read_text())
+        self.assertEqual(published["providers"]["claude"]["daily"], [])
+
     def test_all_providers_failing_without_history_uploads_nothing(self):
         self.configure()
         self.fake_codexbar(dict.fromkeys(("claude", "codex", "antigravity"), ("[]", 1)))

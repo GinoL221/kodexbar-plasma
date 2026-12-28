@@ -20,6 +20,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import urllib.error
 import urllib.request
 from datetime import datetime, timedelta, timezone
@@ -1179,6 +1180,10 @@ def merge_remote_cost(local_entry, remotes, today):
     return merged
 
 
+ANTIGRAVITY_PARTIAL_RETRIES = 2
+ANTIGRAVITY_RETRY_PAUSE_SECONDS = 0.5
+ANTIGRAVITY_RETRY_BUDGET_SECONDS = 10  # No new attempt after this long.
+
 PR_SET_PDEATHSIG = 1
 
 
@@ -1195,8 +1200,8 @@ def die_with_parent():
 def run_captured_forwarding_signals(cmd, env=None):
     """Run cmd capturing stdout; forward termination signals so no child is orphaned.
 
-    Without remote snapshots the wrapper exec()s codexbar, so a widget timeout
-    kills codexbar itself. When it must capture output to merge, it forwards
+    When nothing needs the output the wrapper exec()s codexbar, so a widget timeout
+    kills codexbar itself. When it must capture output, it forwards
     SIGTERM/SIGINT/SIGHUP to the child to keep that guarantee.
     """
     proc = subprocess.Popen(
@@ -1218,6 +1223,48 @@ def run_captured_forwarding_signals(cmd, env=None):
         for sig, handler in previous.items():
             signal.signal(sig, handler)
     return proc.returncode, stdout
+
+
+def antigravity_read_is_partial(returncode, stdout):
+    """Whether codexbar skipped conversation databases that changed while it read them.
+
+    It still exits 0. Only Antigravity's flag means this: other providers also
+    report false for complete histories.
+    """
+    if returncode != 0:
+        return False
+    try:
+        entries = json.loads(stdout)
+    except ValueError:
+        return False
+    return (
+        isinstance(entries, list)
+        and len(entries) == 1
+        and isinstance(entries[0], dict)
+        and entries[0].get("provider") == "antigravity"
+        and entries[0].get("error") is None
+        and entries[0].get("historyCoverageIsEstablished") is False
+    )
+
+
+def run_antigravity_cost(real, args):
+    """Run the JSON Antigravity cost, retrying partial reads a bounded number of times."""
+    started = time.monotonic()
+    retries = ANTIGRAVITY_PARTIAL_RETRIES
+    while True:
+        result = run_antigravity_cost_with_pruned_home(real, args, capture=True)
+        if result is None:
+            result = run_captured_forwarding_signals([real] + args)
+        if (
+            retries <= 0
+            or time.monotonic() - started > ANTIGRAVITY_RETRY_BUDGET_SECONDS
+            or not antigravity_read_is_partial(*result)
+            # Without local databases the flag is always false.
+            or not _collect_antigravity_dbs(os.path.expanduser("~"))
+        ):
+            return result
+        retries -= 1
+        time.sleep(ANTIGRAVITY_RETRY_PAUSE_SECONDS)
 
 
 def finish_cost_with_remote(provider, stdout, returncode, remotes):
@@ -1270,12 +1317,15 @@ def main(args):
         remotes = load_remote_cost_snapshots(provider)
 
     if bool(args) and args[0] == "cost" and provider == "antigravity":
-        pruned = run_antigravity_cost_with_pruned_home(real, args, capture=bool(remotes))
+        if wants_json(args):
+            returncode, stdout = run_antigravity_cost(real, args)
+            if remotes:
+                return finish_cost_with_remote(provider, stdout, returncode, remotes)
+            sys.stdout.write(stdout)
+            return returncode
+        pruned = run_antigravity_cost_with_pruned_home(real, args)
         if pruned is not None:
-            if not remotes:
-                return pruned
-            returncode, stdout = pruned
-            return finish_cost_with_remote(provider, stdout, returncode, remotes)
+            return pruned
 
     if remotes:
         returncode, stdout = run_captured_forwarding_signals([real] + args)
