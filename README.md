@@ -33,7 +33,7 @@ This project does not redistribute the external [CodexBar CLI](https://github.co
 
 ## Configuration-first setup
 
-The widget starts with no CLI path. On first use it checks only these approved executable locations, in order: `$HOME/.local/bin/codexbar`, `/usr/local/bin/codexbar`, `/usr/bin/codexbar`, and `$HOMEBREW_PREFIX/bin/codexbar` when that prefix is an absolute path. The first executable path is saved automatically. It never searches directories or uses Plasma's inherited `PATH`.
+The widget starts with no CLI path. On first use it checks only these approved executable locations, in order: `$HOME/.local/bin/codexbar-nan` (the optional [NaN Cloud adapter](docs/nan-adapter.md)), `$HOME/.local/bin/codexbar`, `/usr/local/bin/codexbar`, `/usr/bin/codexbar`, and `$HOMEBREW_PREFIX/bin/codexbar` when that prefix is an absolute path. The first executable path is saved automatically. It never searches directories or uses Plasma's inherited `PATH`.
 
 If discovery does not find CodexBar, install the upstream CLI, then configure its absolute executable path in widget settings.
 
