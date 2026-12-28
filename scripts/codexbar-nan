@@ -1096,12 +1096,13 @@ def merge_remote_cost(local_entry, remotes, today):
             key = period + suffix
             if key in merged and not _is_amount(merged[key]):
                 return local_entry
-            if key not in merged and not empty_local:
-                return local_entry
-        merged.setdefault(period + "Tokens", 0)
+        if empty_local:
+            merged.setdefault(period + "Tokens", 0)
+        elif period + "CostUSD" not in merged:
+            _add_price(merged, period + "CostUSD", None, period + "CostStatus")
         # An empty local period contributes no price evidence, even if
         # CodexBar emits an explicit zero summary for that empty period.
-        if not merged[period + "Tokens"] and not merged.get(period + "CostUSD"):
+        if merged.get(period + "Tokens") == 0 and not merged.get(period + "CostUSD"):
             merged.pop(period + "CostUSD", None)
 
     days = {}
@@ -1151,7 +1152,8 @@ def merge_remote_cost(local_entry, remotes, today):
             for period in periods:
                 if period == "session" and date != today_str:
                     continue
-                merged[period + "Tokens"] += day["totalTokens"]
+                if period + "Tokens" in merged:  # A missing local total stays unknown.
+                    merged[period + "Tokens"] += day["totalTokens"]
                 _add_price(merged, period + "CostUSD", day.get("totalCost"), period + "CostStatus")
     if not accepted:
         return local_entry

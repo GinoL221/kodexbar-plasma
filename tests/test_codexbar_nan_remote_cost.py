@@ -124,6 +124,24 @@ class RemoteCostMergeTest(AdapterTestCase):
                 self.assertEqual(result["last30DaysTokens"], 2700)
                 self.assertEqual(result["last30DaysCostUSD"], 6.25)
 
+    def test_any_missing_local_summary_keeps_remote_merge(self):
+        self.write_snapshot("desktop.json", snapshot("desktop", {"claude": REMOTE_CLAUDE}))
+        totals = {"sessionTokens": 1600, "sessionCostUSD": 2.5,
+                  "last30DaysTokens": 4000, "last30DaysCostUSD": 5.5}
+        remote = {"sessionCostUSD": 1.0, "last30DaysCostUSD": 1.5}
+        for missing in [[key] for key in totals] + [list(totals)]:
+            with self.subTest(missing=missing):
+                local = {k: v for k, v in LOCAL_CLAUDE.items() if k not in missing}
+                merged = json.loads(self.run_cost("claude", [local]).stdout)[0]
+                self.assertEqual(len(merged["daily"]), 3)
+                self.assertIn("remoteCostSources", merged)
+                for key, total in totals.items():
+                    expected = remote.get(key) if key in missing else total
+                    self.assertEqual(merged.get(key), expected, key)
+                for key in remote:
+                    status = "partial" if key in missing else None
+                    self.assertEqual(merged.get(key[:-3] + "Status"), status, key)
+
     def test_empty_or_invalid_days_do_not_create_summaries(self):
         for days in ([], [{"date": "2026-10-32", "totalTokens": 5}], [{}]):
             self.assertEqual(self.merged("codex", days), {"provider": "codex", "daily": []})
