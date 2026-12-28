@@ -12,6 +12,7 @@ Configuration: ~/.config/kodexbar/cost-sync.json
 `target` is any rsync destination ending in `:` or `/`.
 """
 
+import glob
 import json
 import os
 import re
@@ -90,6 +91,11 @@ def clean_day(day):
     return cleaned
 
 
+def has_antigravity_databases():
+    root = os.path.join(glob.escape(home()), ".gemini", "antigravity*")
+    return any(glob.glob(os.path.join(root, *sub, "*.db")) for sub in ((), ("conversations",)))
+
+
 def local_cost_entry(codexbar, provider):
     """Return (whitelisted local-only cost entry or None, whether the read was partial)."""
     env = dict(os.environ, KODEXBAR_REMOTE_COST="off")
@@ -118,8 +124,12 @@ def local_cost_entry(codexbar, provider):
         return None, False
     daily = [clean_day(day) for day in entry["daily"] if isinstance(day, dict)]
     # codexbar omits Antigravity databases that change while it reads them. The
-    # flag is not reliable for other providers.
-    partial = provider == "antigravity" and entry.get("historyCoverageIsEstablished") is False
+    # flag is not reliable for other providers, nor without any database.
+    partial = (
+        provider == "antigravity"
+        and entry.get("historyCoverageIsEstablished") is False
+        and has_antigravity_databases()
+    )
     return {"provider": provider, "daily": daily}, partial
 
 

@@ -179,7 +179,12 @@ class CostSyncTest(unittest.TestCase):
         self.assertEqual(stat.S_IMODE(last.stat().st_mode), 0o600)
         self.assertEqual(json.loads(last.read_text())["providers"], first_published["providers"])
 
-    def publish_antigravity(self, days, established):
+    def publish_antigravity(self, days, established, with_db=True):
+        conversations = self.home / ".gemini" / "antigravity-cli" / "conversations"
+        shutil.rmtree(conversations, ignore_errors=True)
+        if with_db:
+            conversations.mkdir(parents=True)
+            (conversations / "chat.db").write_text("db")
         daily = [{"date": date, "totalTokens": tokens} for date, tokens in days.items()]
         entry = {"provider": "antigravity", "daily": daily, "historyCoverageIsEstablished": established}
         self.fake_codexbar({"antigravity": (json.dumps([entry]), 0)})
@@ -209,6 +214,12 @@ class CostSyncTest(unittest.TestCase):
         self.configure()
         self.publish_antigravity({"2026-09-01": 5, "2026-10-06": 6}, True)
         self.assertEqual(self.publish_antigravity({}, False), ({"2026-10-06": 6}, True))
+
+    def test_removed_antigravity_databases_clear_published_days(self):
+        self.configure()
+        self.publish_antigravity({"2026-11-03": 70}, True)
+        # Without databases the flag is always false: nothing was skipped.
+        self.assertEqual(self.publish_antigravity({}, False, with_db=False), ({}, False))
 
     def test_partial_antigravity_read_without_history_is_published(self):
         self.configure()

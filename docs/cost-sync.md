@@ -97,7 +97,7 @@ If the local `cost` output has an unexpected shape, `codexbar-nan` prints it unm
 
 If a provider's local `cost` call fails, the entry from this machine's last successfully published snapshot (`~/.cache/kodexbar/cost-sync/last-published.json`, mode `600`) is republished instead of dropping the provider, so a transient failure does not erase this machine's spend on the other machines. Each such provider prints one stderr line `kodexbar-cost-sync: <provider>: local cost unavailable; ...` (reusing the previous entry, or noting there is none); the exit code stays `0` when the upload succeeds.
 
-If the Antigravity read is still [partial](nan-adapter.md#partial-antigravity-reads) after the retries, the sync compares it with this machine's last published snapshot and keeps, for each of the last 30 days, the one with more tokens. It then prints `kodexbar-cost-sync: antigravity: local cost incomplete; keeping higher published days`. The next complete read replaces everything, even if it is lower.
+If the Antigravity read is still [partial](nan-adapter.md#partial-antigravity-reads) after the retries, the sync compares it with this machine's last published snapshot and keeps, for each of the last 30 days, the one with more tokens. It then prints `kodexbar-cost-sync: antigravity: local cost incomplete; keeping higher published days`. The next complete read replaces everything, even if it is lower. So does any read once no local Antigravity database is left.
 
 ## Safe rollout after a reinstall
 

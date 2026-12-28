@@ -1257,7 +1257,8 @@ def run_antigravity_cost(real, args):
             result = run_captured_forwarding_signals([real] + args)
         if (
             retries <= 0
-            or time.monotonic() - started > ANTIGRAVITY_RETRY_BUDGET_SECONDS
+            # The next attempt would start after the pause.
+            or time.monotonic() - started + ANTIGRAVITY_RETRY_PAUSE_SECONDS > ANTIGRAVITY_RETRY_BUDGET_SECONDS
             or not antigravity_read_is_partial(*result)
             # Without local databases the flag is always false.
             or not _collect_antigravity_dbs(os.path.expanduser("~"))
