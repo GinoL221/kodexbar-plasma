@@ -207,6 +207,34 @@ Item {
         assert(SnapshotStorage.loadCost(LocalStorage.LocalStorage, "claude", invalidCostDb) === null,
             "loadCost must reject cached records with negative or non-finite numeric fields")
 
+        // 12. Unknown prices (null + explicit status) survive the cache round trip
+        var unknownDb = "KodexBarUnknownCost_" + Date.now()
+        var unknownCost = { provider: "codex", sessionCostUSD: null, sessionCostStatus: "unknown",
+                            sessionTokens: 8, last30DaysCostUSD: null, last30DaysCostStatus: "unknown",
+                            last30DaysTokens: 12 }
+        assert(SnapshotStorage.saveCost(LocalStorage.LocalStorage, "codex", unknownCost, unknownDb),
+            "saveCost must accept an unknown-price record")
+        var unknownLoaded = SnapshotStorage.loadCost(LocalStorage.LocalStorage, "codex", unknownDb)
+        assert(unknownLoaded !== null && unknownLoaded.sessionCostUSD === null
+            && unknownLoaded.sessionCostStatus === "unknown", "loadCost must keep unknown prices")
+        assert(SnapshotStorage.loadAllCosts(LocalStorage.LocalStorage, unknownDb)["codex"] !== undefined,
+            "loadAllCosts must keep unknown prices")
+
+        // null without status, contradictory or unrecognized status stay rejected
+        var rejected = [
+            { sessionCostUSD: null },
+            { sessionCostUSD: 1, sessionCostStatus: "unknown" },
+            { sessionCostUSD: null, sessionCostStatus: "partial" },
+            { sessionCostUSD: 1, sessionCostStatus: "bogus" }
+        ]
+        for (var r = 0; r < rejected.length; r++) {
+            var bad = { provider: "codex", sessionTokens: 8, last30DaysCostUSD: 2, last30DaysTokens: 12 }
+            for (var key in rejected[r]) bad[key] = rejected[r][key]
+            SnapshotStorage.saveCost(LocalStorage.LocalStorage, "codex", bad, unknownDb)
+            assert(SnapshotStorage.loadCost(LocalStorage.LocalStorage, "codex", unknownDb) === null,
+                "loadCost must reject invalid price/status pair " + r)
+        }
+
         finish()
     }
 }

@@ -27,6 +27,10 @@ Item {
     // Determine scale unit homogeneously across the visible 14-day window
     // to avoid mixing dollar and token magnitudes in the same chart (R3-mixed-histogram-units).
     readonly property bool isCostMode: {
+        // Compare tokens across the entire chart if any price is incomplete.
+        if (root.recentDaily.some(function(day) { return day && !!day.costStatus })) {
+            return false
+        }
         for (var i = 0; i < root.recentDaily.length; i++) {
             var entry = root.recentDaily[i]
             if (entry && typeof entry === "object" && typeof entry.totalCost === "number" && entry.totalCost > 0) {

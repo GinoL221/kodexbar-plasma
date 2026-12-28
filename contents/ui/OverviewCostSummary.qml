@@ -25,12 +25,12 @@ ColumnLayout {
     )
 
     readonly property string todayValueText: root.hasSummary
-        ? ("$" + CostModel.formatUsd(root.summaryData.sessionCostUSD)
+        ? (CostModel.formatPrice(root.summaryData.sessionCostUSD, root.summaryData.sessionCostStatus)
             + " (" + CostModel.formatTokensAbbreviated(root.summaryData.sessionTokens) + ")")
         : ""
 
     readonly property string monthlyValueText: root.hasSummary
-        ? ("$" + CostModel.formatUsd(root.summaryData.last30DaysCostUSD)
+        ? (CostModel.formatPrice(root.summaryData.last30DaysCostUSD, root.summaryData.last30DaysCostStatus)
             + " (" + CostModel.formatTokensAbbreviated(root.summaryData.last30DaysTokens) + ")")
         : ""
 

@@ -169,6 +169,40 @@ Item {
                && agNormalized.primaryModel === "gemini-3.8-flash-n",
                "Antigravity daily/model entries without cost must default cost to 0 while keeping tokens and primaryModel")
 
+        var remote = { provider: "codex", sessionTokens: 8, sessionCostStatus: "unknown",
+                       last30DaysTokens: 12, last30DaysCostStatus: "partial", last30DaysCostUSD: 2,
+                       daily: [{ date: "2026-11-04", totalTokens: 8, costStatus: "unknown",
+                                 modelBreakdowns: [{ modelName: "a", totalTokens: 8, costStatus: "unknown" }] }] }
+        var partial = CostModel.normalize(remote, "codex")
+        assert(partial !== null && partial.sessionCostUSD === null && partial.sessionTokens === 8,
+               "unknown prices must preserve tokens without inventing zero")
+        assert(CostModel.formatPrice(partial.sessionCostUSD, partial.sessionCostStatus) === "—"
+               && CostModel.formatPrice(partial.last30DaysCostUSD, partial.last30DaysCostStatus) === "≥ $2,00",
+               "unknown and partial amounts must be distinct")
+        assert(CostModel.formatDailyTooltip(partial.daily[0], false) === "Nov 4: — · 8 tokens",
+               "unknown day price must remain unknown")
+        assert(partial.models[0].modelName === "a" && partial.models[0].cost === null
+               && partial.models[0].totalTokens === 8, "model breakdown must preserve unpriced tokens")
+        remote.sessionCostUSD = 1
+        assert(CostModel.normalize(remote, "codex") === null, "contradictory status must fail closed")
+        delete remote.sessionCostUSD
+        remote.sessionCostStatus = "partial"
+        assert(CostModel.normalize(remote, "codex") === null, "partial requires a known subtotal")
+        var single = CostModel.summarizeSnapshots([{provider: "codex"}], function() { return partial })
+        assert(single.sessionCostStatus === "unknown" && single.sessionCostUSD === null
+               && single.last30DaysCostStatus === "partial", "independent aggregate periods")
+
+        // Local-only missing model prices keep cost-first ranking; the breakdown stays honest
+        var localMissing = [{ date: "2026-11-04", totalTokens: 110, modelBreakdowns: [
+            { modelName: "priced", cost: 2, totalTokens: 10 }, { modelName: "unpriced", totalTokens: 100 }] }]
+        assert(CostModel.extractPrimaryModel(localMissing) === "priced",
+               "unmarked missing price must not switch ranking to tokens")
+        localMissing[0].modelBreakdowns.reverse()
+        assert(CostModel.extractPrimaryModel(localMissing) === "priced", "ranking must not depend on order")
+        localMissing[0].modelBreakdowns[0].costStatus = "unknown"
+        assert(CostModel.extractPrimaryModel(localMissing) === "unpriced",
+               "explicit remote marker ranks by tokens")
+
         // Combined All-overview cost aggregation
         var visibleList = [
             { provider: "claude" },
@@ -194,6 +228,18 @@ Item {
         assert(CostModel.summarizeSnapshots([{ provider: "grok" }], function() { return null }) === null,
                "summarizeSnapshots must return null when no provider has a cost snapshot")
 
+        assert(totalSummary.sessionCostStatus === undefined && totalSummary.last30DaysCostStatus === undefined,
+               "providers without cost support must not mark the overview partial")
+        var missingSupported = CostModel.summarizeSnapshots(visibleList.concat([{ provider: "codex" }]),
+            function(id) { return fakeStore[id] || null })
+        assert(missingSupported.sessionCostStatus === "partial" && missingSupported.last30DaysCostStatus === "partial",
+               "missing supported provider makes overview incomplete")
+        visibleList.push({ provider: "codex" })
+        fakeStore.codex = partial
+        var combined = CostModel.summarizeSnapshots(visibleList, function(id) { return fakeStore[id] })
+        assert(combined.count === 3 && combined.sessionCostStatus === "partial"
+               && combined.sessionTokens === 14901008 && combined.last30DaysTokens === 349700012
+               && Math.abs(combined.last30DaysCostUSD - 63.73) < 0.0001, "include partial provider once")
         finish()
     }
 }
