@@ -1225,26 +1225,33 @@ def run_captured_forwarding_signals(cmd, env=None):
     return proc.returncode, stdout
 
 
+def antigravity_cost_entry(returncode, stdout):
+    """The Antigravity entry of a successful read, or None."""
+    if returncode != 0:
+        return None
+    try:
+        entries = json.loads(stdout)
+    except ValueError:
+        return None
+    if (
+        isinstance(entries, list)
+        and len(entries) == 1
+        and isinstance(entries[0], dict)
+        and entries[0].get("provider") == "antigravity"
+        and entries[0].get("error") is None
+    ):
+        return entries[0]
+    return None
+
+
 def antigravity_read_is_partial(returncode, stdout):
     """Whether codexbar skipped conversation databases that changed while it read them.
 
     It still exits 0. Only Antigravity's flag means this: other providers also
     report false for complete histories.
     """
-    if returncode != 0:
-        return False
-    try:
-        entries = json.loads(stdout)
-    except ValueError:
-        return False
-    return (
-        isinstance(entries, list)
-        and len(entries) == 1
-        and isinstance(entries[0], dict)
-        and entries[0].get("provider") == "antigravity"
-        and entries[0].get("error") is None
-        and entries[0].get("historyCoverageIsEstablished") is False
-    )
+    entry = antigravity_cost_entry(returncode, stdout)
+    return entry is not None and entry.get("historyCoverageIsEstablished") is False
 
 
 def run_antigravity_cost(real, args):
@@ -1263,7 +1270,10 @@ def run_antigravity_cost(real, args):
         time.sleep(ANTIGRAVITY_RETRY_PAUSE_SECONDS)
         if time.monotonic() - started > ANTIGRAVITY_RETRY_BUDGET_SECONDS:
             break
-        result = read()
+        retry = read()
+        if antigravity_cost_entry(*retry) is None:
+            break  # A failed retry must not replace a usable partial read.
+        result = retry
     return result
 
 

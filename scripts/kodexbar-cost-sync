@@ -93,7 +93,8 @@ def clean_day(day):
 
 def has_antigravity_databases():
     root = os.path.join(glob.escape(home()), ".gemini", "antigravity*")
-    return any(glob.glob(os.path.join(root, *sub, "*.db")) for sub in ((), ("conversations",)))
+    paths = [path for sub in ((), ("conversations",)) for path in glob.glob(os.path.join(root, *sub, "*.db"))]
+    return any(os.path.isfile(path) for path in paths)  # glob also lists dangling links.
 
 
 def local_cost_entry(codexbar, provider):

@@ -221,6 +221,14 @@ class CostSyncTest(unittest.TestCase):
         # Without databases the flag is always false: nothing was skipped.
         self.assertEqual(self.publish_antigravity({}, False, with_db=False), ({}, False))
 
+    def test_dangling_antigravity_database_link_is_not_a_database(self):
+        self.configure()
+        self.publish_antigravity({"2026-11-03": 70}, True)
+        root = self.home / ".gemini" / "antigravity"
+        root.mkdir(parents=True)
+        (root / "gone.db").symlink_to(root / "missing.db")
+        self.assertEqual(self.publish_antigravity({}, False, with_db=False), ({}, False))
+
     def test_partial_antigravity_read_without_history_is_published(self):
         self.configure()
         self.assertEqual(self.publish_antigravity({"2026-11-04": 5}, False), ({"2026-11-04": 5}, False))

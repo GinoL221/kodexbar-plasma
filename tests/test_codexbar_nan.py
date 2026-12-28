@@ -723,7 +723,9 @@ class UsageMergeTest(AdapterTestCase):
         path.write_text("db")
         os.utime(path, (epoch, epoch))
 
-    def run_antigravity_sequence(self, outputs, provider="antigravity", with_db=True, args=None, exit_code=0):
+    def run_antigravity_sequence(
+        self, outputs, provider="antigravity", with_db=True, args=None, exit_code=0, retry_exit_code=0
+    ):
         """Each codexbar call prints the next output; the last one repeats."""
         if with_db:
             self._touch_with_mtime(
@@ -739,6 +741,7 @@ class UsageMergeTest(AdapterTestCase):
             f'n=$(wc -l < "{self.calls}")\n'
             f'[ "$n" -gt {len(outputs)} ] && n={len(outputs)}\n'
             f'cat "{base}/out-$n"\n'
+            f'[ "$n" -gt 1 ] && exit {retry_exit_code}\n'
             f"exit {exit_code}\n"
         )
         script.chmod(script.stat().st_mode | stat.S_IXUSR)
@@ -767,6 +770,16 @@ class UsageMergeTest(AdapterTestCase):
         result = self.run_antigravity_sequence([partial])
         self.assertEqual((result.returncode, result.stdout, result.stderr), (0, partial, ""))
         self.assertEqual(len(self.real_calls()), 3)
+
+    def test_antigravity_failed_retry_keeps_the_partial_read(self):
+        partial = self.coverage(False, 5)
+        error = '[{"provider": "antigravity", "error": {"message": "locked"}}]'
+        for output, code in (("oops", 0), (error, 0), (error, 1), (self.coverage(True, 9), 3), ("", 1)):
+            with self.subTest(output=output, code=code):
+                self.calls.unlink(missing_ok=True)
+                result = self.run_antigravity_sequence([partial, output], retry_exit_code=code)
+                self.assertEqual((result.returncode, result.stdout), (0, partial))
+                self.assertEqual(len(self.real_calls()), 2)
 
     def antigravity_read_starts(self, seconds, overrun=0.0):
         """Start times of partial reads that take `seconds`, with pauses running `overrun` late."""
