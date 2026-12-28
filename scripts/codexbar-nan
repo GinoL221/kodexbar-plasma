@@ -789,7 +789,7 @@ def collect_per_provider_entries(real, args):
     results_by_provider = {}
     threads = []
 
-    def query_one(pid):
+    def fetch_one(pid):
         try:
             raw_out, _ = run_command_with_timeout(
                 [real] + args_with_provider(args, pid),
@@ -797,8 +797,6 @@ def collect_per_provider_entries(real, args):
             )
             parsed = json.loads(raw_out)
             if isinstance(parsed, list):
-                if pid == "grok" and grok_cli_fallback_allowed(args):
-                    apply_grok_cli_fallback(parsed)
                 results_by_provider[pid] = parsed
                 return
         except subprocess.TimeoutExpired:
@@ -828,6 +826,11 @@ def collect_per_provider_entries(real, args):
             ]
             return
         results_by_provider[pid] = []
+
+    def query_one(pid):
+        fetch_one(pid)
+        if pid == "grok" and grok_cli_fallback_allowed(args):
+            apply_grok_cli_fallback(results_by_provider[pid])
 
     for pid in providers:
         if is_provider_logged_out(pid):
@@ -1275,6 +1278,8 @@ def main(args):
                 entries = json.loads(raw_stdout)
             except ValueError:
                 entries = None
+            if isinstance(entries, list) and grok_cli_fallback_allowed(args):
+                apply_grok_cli_fallback(entries)
         except subprocess.TimeoutExpired:
             entries = collect_per_provider_entries(real, args)
             raw_stdout = ""
@@ -1284,8 +1289,6 @@ def main(args):
     if not isinstance(entries, list):
         sys.stdout.write(raw_stdout)
         return returncode
-    if grok_cli_fallback_allowed(args):
-        apply_grok_cli_fallback(entries)
     sanitize_logged_out_providers(entries)
     enrich_provider_emails(entries)
     entries.append(holder["entry"])

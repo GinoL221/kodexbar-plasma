@@ -1242,6 +1242,41 @@ class GrokCliFallbackTest(AdapterTestCase):
         self.assertEqual(entries[0]["usage"]["accountEmail"], "auth@example.com")
         self.assertEqual(grok_calls.read_text().splitlines(), ["usage --json"])
 
+    def test_non_list_upstream_output_passes_through_without_fallback(self):
+        grok_bin, grok_calls = self.fake_grok_cli()
+        with FakeNanServer() as server:
+            for upstream in ("plain text failure", '{"error": "boom"}'):
+                with self.subTest(upstream=upstream):
+                    real = self.fake_codexbar(upstream, exit_code=3)
+                    result = self.run_adapter(["usage", "--json"], server, real, env_extra={"GROK_BIN": str(grok_bin)})
+                    self.assertEqual((result.returncode, result.stdout.strip()), (3, upstream))
+        self.assertFalse(grok_calls.exists())
+
+    def run_per_provider_grok(self, real, grok_bin, env_extra=None):
+        cfg_dir = self.home / ".config" / "codexbar"
+        cfg_dir.mkdir(parents=True, exist_ok=True)
+        (cfg_dir / "config.json").write_text(json.dumps({"providers": [{"id": "grok", "enabled": True}]}))
+        env = {"GROK_BIN": str(grok_bin), **(env_extra or {})}
+        with FakeNanServer() as server:
+            result = self.run_adapter(["usage", "--json"], server, real, env_extra=env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return [entry for entry in json.loads(result.stdout) if entry["provider"] == "grok"]
+
+    def test_per_provider_mode_tries_a_failing_grok_cli_only_once(self):
+        grok_bin, grok_calls = self.fake_grok_cli(usage_exit=2)
+        real = self.fake_codexbar(json.dumps([self.GROK_ERROR_ENTRY]), exit_code=1)
+        self.assertEqual(self.run_per_provider_grok(real, grok_bin), [self.GROK_ERROR_ENTRY])
+        self.assertEqual(grok_calls.read_text().splitlines(), ["usage --json"])
+
+    def test_per_provider_mode_still_falls_back_when_upstream_times_out(self):
+        grok_bin, grok_calls = self.fake_grok_cli()
+        real = Path(self.tmp.name) / "slow-codexbar"
+        real.write_text("#!/bin/sh\nexec sleep 10\n")
+        real.chmod(real.stat().st_mode | stat.S_IXUSR)
+        entries = self.run_per_provider_grok(real, grok_bin, {"CODEXBAR_PROVIDER_TIMEOUT": "0.5"})
+        self.assertEqual([entry["source"] for entry in entries], ["cli"])
+        self.assertEqual(grok_calls.read_text().splitlines(), ["usage --json", "whoami"])
+
     def test_per_provider_parallel_mode_applies_grok_cli_fallback(self):
         cfg_dir = self.home / ".config" / "codexbar"
         cfg_dir.mkdir(parents=True, exist_ok=True)
